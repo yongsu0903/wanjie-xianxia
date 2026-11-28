@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 墨底全屏。用 Material.NoActionBar 而不是 AppCompat，避免引入 androidx 依赖
+         （构建机离线，本工程保持零外部依赖，与三国线一致）。 -->
+    <style name="Theme.Wanjie" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF000002</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:statusBarColor">#00000000</item>
+        <item name="android:navigationBarColor">#00000000</item>
+    </style>
+</resources>

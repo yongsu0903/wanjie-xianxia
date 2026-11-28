@@ -1,0 +1,31 @@
+# ── 构建产物 ────────────────────────────────────────────────────────────
+build/
+.gradle/
+.kotlin/
+local.properties
+
+# ── 签名密钥：绝不入库 ──────────────────────────────────────────────────
+# 口令只从环境变量取（WANJIE_KEYSTORE_PASSWORD），密钥库文件本身也不进版本库。
+keystore/
+*.jks
+*.keystore
+
+# ── 临时输出 ────────────────────────────────────────────────────────────
+*.log
+logs/
+_*.txt
+_*.png
+__pycache__/
+
+# 说明：app/src/main/assets/fonts/ 是**要入库**的。
+# 那份思源宋体子集（1.08MB）由 tools/make-xianxia-font.py 生成，
+# 提交它是为了让构建不需要联网、不需要重建字体。
+# 三国线的 native/.gitignore 忽略整个 assets/ 是因为它的资产是打包时生成的，
+# 这里情况不同，不要照抄。
+
+# engine-core 校验任务的报告产物（每次运行 :engine-core:palette 重新生成）
+engine-core/palette-report.txt
+
+# engine-core 自检报告（每次运行 :engine-core:smoke 重新生成）
+engine-core/smoke-report.txt
+dist/
