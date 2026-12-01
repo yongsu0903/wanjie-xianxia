@@ -326,6 +326,9 @@ object AiTurn {
         val (afterNemesis, nemEntry) = Timeline.syncNemesis(next)
         next = afterNemesis
         if (nemEntry != null) extraHistory += nemEntry
+        val (afterCrisis, crisisEntry) = WorldCrisis.sync(next)
+        next = afterCrisis
+        if (crisisEntry != null) extraHistory += crisisEntry
 
         // 死亡只认引擎判定：模型说死，但寿元还活着，不算。
         // 反过来寿元归零，模型没说死，也算。
@@ -685,6 +688,18 @@ $styleBlock
             }
             appendLine("【体况】${flags.joinToString("、")}")
         }
+        val curTide = CelestialTide.currentOf(state)
+        val crisisTag = state.worldCrisis?.takeIf { !it.resolved }?.let { " · 危机：${it.name}（${it.stageLabel}）" } ?: ""
+        appendLine("【天象】${curTide.label}（${curTide.desc}）$crisisTag")
+        val activeBuild = BuildSynergy.evaluate(state)
+        if (activeBuild.active.isNotEmpty()) {
+            appendLine("【流派】${activeBuild.summaryLabel()} · 临战偏好：${BuildSynergy.stanceOf(state.combatStance).label}")
+        }
+        val bondParts = buildList {
+            if (state.mentorNpcId.isNotEmpty()) add("师尊：${ContentCatalog.npcOf(state.mentorNpcId)?.name ?: state.mentorNpcId}")
+            if (state.companionNpcId.isNotEmpty()) add("道侣：${ContentCatalog.npcOf(state.companionNpcId)?.name ?: state.companionNpcId}")
+        }
+        if (bondParts.isNotEmpty()) appendLine("【羁绊】${bondParts.joinToString(" · ")}")
         state.nemesis?.let { nem ->
             val status = if (nem.dead) "已陨落于你手" else "${RealmCatalog.nameOf(nem.tier)}，恩怨 ${nem.rivalry}"
             appendLine("【道途宿敌】${nem.name}（${nem.title}，$status）")

@@ -58,10 +58,37 @@ class PortraitView(
 
     var state: RunState? = null
         set(value) {
+            val prevTurn = field?.turn ?: -1
+            val nextTurn = value?.turn ?: -1
             field = value
+            if (nextTurn != prevTurn) {
+                pendingScrollToLatestScene = true
+            }
             rebuildNarrative()
             invalidate()
         }
+
+    /** 跨存档万界图鉴摘要（用于道体星盘展示）。 */
+    var metaArchive: com.donghan.wanjie.engine.MetaArchive.Archive = com.donghan.wanjie.engine.MetaArchive.Archive()
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    /** 原生声画音效层。 */
+    var audio: XianAudio? = null
+
+    private var lastInteractionNanos: Long = System.nanoTime()
+    private var windowVisible: Boolean = true
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        windowVisible = (visibility == View.VISIBLE)
+        if (windowVisible) {
+            lastInteractionNanos = System.nanoTime()
+            postInvalidateOnAnimation()
+        }
+    }
 
     /** 是否已配置模型密钥（用于底部「档」格亮灯提示）。 */
     var aiConfigured: Boolean = false
@@ -131,6 +158,8 @@ class PortraitView(
     private var animQiRatio: Float = 0f
     private var animLifespanRatio: Float = 1f
     private var animBarInit: Boolean = false
+    private var pendingScrollToLatestScene: Boolean = false
+    private var latestSceneOffset: Float = 0f
 
     private fun updateInputVisibility() {
         val want = if (selectedPanel == PANEL_NARRATIVE) View.VISIBLE else View.GONE
@@ -339,11 +368,13 @@ class PortraitView(
         // 1. 顶栏右上角：存档 / 设置两枚方印
         if (cr.saveBtn.contains(x, y)) {
             performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            audio?.play(XianAudio.Cue.JADE_TAP)
             onSystemTapped?.invoke()
             return
         }
         if (cr.settingsBtn.contains(x, y)) {
             performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            audio?.play(XianAudio.Cue.JADE_TAP)
             onSettingsTapped?.invoke()
             return
         }
@@ -458,6 +489,7 @@ class PortraitView(
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        lastInteractionNanos = System.nanoTime()
         if (gesture.onTouchEvent(e)) return true
         if (e.actionMasked == MotionEvent.ACTION_DOWN) return true
         return super.onTouchEvent(e)
@@ -530,7 +562,8 @@ class PortraitView(
             PanelContent.PANEL_STORAGE -> art.panelScene("trade")
             else -> art.mountains
         }
-        CelestialDraw.drawBackdrop(canvas, W, H, art, panelBgBmp, phaseSec)
+        val curTide = state?.let { com.donghan.wanjie.engine.CelestialTide.currentOf(it) }
+        CelestialDraw.drawBackdrop(canvas, W, H, art, panelBgBmp, phaseSec, curTide)
 
         val r = PortraitLayout.compute(W, H, density, safeTop = safeTop, safeBottom = safeBottom)
         val cr = PortraitLayout.computeCelestial(
@@ -572,7 +605,16 @@ class PortraitView(
         drawBottomNav(canvas, cr)
         drawToast(canvas, r.copy(content = cr.content, actionBar = if (selectedPanel == PANEL_NARRATIVE) cr.actionBar else cr.bottomNav))
 
-        postInvalidateOnAnimation()
+        if (windowVisible) {
+            val idleSec = (System.nanoTime() - lastInteractionNanos) / 1_000_000_000f
+            val needsFast = revealChars < revealTotal || toastFrames > 0 || idleSec < 3.0f
+            if (needsFast) {
+                postInvalidateOnAnimation()
+            } else {
+                // 静止 3 秒后自动降频至 12fps 呼吸帧省电
+                postInvalidateDelayed(83L)
+            }
+        }
     }
 
     /** 内容区底部的短暂提示。 */
@@ -605,7 +647,7 @@ class PortraitView(
         val rect = RectF(left, ab.top - h - 8f * density, right, ab.top - 8f * density)
 
         val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = XianSurface.withAlpha(XianPalette.bgSurface, 0.94f)
+            color = 0xF5120E24.toInt()
         }
         canvas.drawRoundRect(rect, XianDims.R_SM * density, XianDims.R_SM * density, bg)
         val bd = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1014,6 +1056,12 @@ class PortraitView(
         advanceReveal()
 
         var y = startY
+        state?.let { st ->
+            val ribH = 28f * density
+            val ribR = RectF(content.left + pad, y, content.right - pad, y + ribH)
+            CelestialViews.drawGuidanceRibbon(canvas, ribR, st, text, density)
+            y = ribR.bottom + 10f * density
+        }
 
         // 身份头
         for (e in entries) {
@@ -1033,6 +1081,9 @@ class PortraitView(
         scenes.forEachIndexed { i, scene ->
             y += 18f * density
             val sceneTop = y
+            if (i == scenes.lastIndex) {
+                latestSceneOffset = (sceneTop - content.top - 10f * density).coerceAtLeast(0f)
+            }
             y = drawSceneBanner(canvas, scene, content, pad, availW, y)
             y = drawSceneHeader(canvas, scene, content, pad, availW, y)
             if (scene.replayTurn > 0) {
@@ -1246,7 +1297,31 @@ class PortraitView(
         y += 12f * density
 
         val phaseNow = (System.nanoTime() - animStartNanos) / 1_000_000_000f
+        if (selectedPanel == PanelContent.PANEL_BODY) {
+            val astroH = (availW * 0.72f).coerceIn(220f * density, 276f * density)
+            val astroRect = RectF(content.left + pad, y, content.right - pad, y + astroH)
+            CelestialViews.drawDaoBodyAstrolabe(canvas, astroRect, s, metaArchive, text, art, density, phaseNow)
+            y = astroRect.bottom + 14f * density
+        }
+        if (selectedPanel == PanelContent.PANEL_ALCHEMY) {
+            val fH = (availW * 0.54f).coerceIn(170f * density, 220f * density)
+            val fRect = RectF(content.left + pad, y, content.right - pad, y + fH)
+            CelestialViews.drawAlchemyFurnace(canvas, fRect, s, text, density, phaseNow)
+            y = fRect.bottom + 14f * density
+        }
+        if (selectedPanel == PanelContent.PANEL_SECT) {
+            val sH = 104f * density
+            val sRect = RectF(content.left + pad, y, content.right - pad, y + sH)
+            CelestialViews.drawSectLadderAndBounties(canvas, sRect, s, text, density)
+            y = sRect.bottom + 12f * density
+        }
         if (selectedPanel == PanelContent.PANEL_WORLD) {
+            s.activeExpedition?.let { exp ->
+                val expH = 128f * density
+                val expRect = RectF(content.left + pad, y, content.right - pad, y + expH)
+                CelestialViews.drawExpeditionMap(canvas, expRect, exp, text, density, phaseNow)
+                y = expRect.bottom + 12f * density
+            }
             val mapH = (availW * 0.68f).coerceIn(180f * density, 250f * density)
             val mapRect = RectF(content.left + pad, y, content.right - pad, y + mapH)
             worldMapHitRects = CelestialDraw.drawWorldMap(canvas, mapRect, s, text, density, phaseNow)
@@ -1260,6 +1335,9 @@ class PortraitView(
                 val cardRect = RectF(content.left + pad, y, content.right - pad, y + cardH)
                 CelestialDraw.drawNemesisCard(canvas, cardRect, s, nem, text, density)
                 y = cardRect.bottom + 12f * density
+            }
+            if (s.relations.isNotEmpty()) {
+                y += CelestialViews.drawSocialCardWall(canvas, content.left + pad, y, availW, s, text, density)
             }
         }
         if (selectedPanel == PanelContent.PANEL_ARTIFACT && s.artifacts.isNotEmpty()) {
@@ -1888,7 +1966,7 @@ class PortraitView(
         val qiFull = !s.dead && s.qi >= s.breakthroughCost
         drawBar(canvas, cr.qiBar, animQiRatio, if (qiFull) XianPalette.jade else XianPalette.astralHi, XianPalette.astralDim)
         drawBar(canvas, cr.lifespanBar, animLifespanRatio, XianPalette.accentHi, XianPalette.accentDim)
-        val lp = text.paint(9.5f, XianPalette.text2)
+        val lp = text.paint(11f, XianPalette.text2)
         lp.textAlign = Paint.Align.RIGHT
         canvas.drawText(s.lifespanLabel(), cr.lifespanBar.left - 5f * density, cr.lifespanBar.centerY + lp.textSize * 0.36f, lp)
     }
@@ -1963,6 +2041,12 @@ class PortraitView(
         }
         contentHeight = y - content.top + pad
         canvas.restoreToCount(save)
+        if (selectedPanel == PANEL_NARRATIVE && pendingScrollToLatestScene && scenes.isNotEmpty()) {
+            val maxScroll = (contentHeight - content.height).coerceAtLeast(0f)
+            scrollY = latestSceneOffset.coerceIn(0f, maxScroll)
+            pendingScrollToLatestScene = false
+            invalidate()
+        }
     }
 
     private fun drawBottomNav(canvas: Canvas, cr: PortraitLayout.CelestialRects) {

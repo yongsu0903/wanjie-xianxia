@@ -95,7 +95,7 @@ class XianButton(
 
         // ③ 中缝金线（牌面接缝）—— 这一条是「铜牌」而不是「色块」的关键
         val seam = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = XianSurface.withAlpha(XianPalette.accent, if (pressed) 0.30f else 0.42f)
+            color = XianSurface.withAlpha(XianPalette.accent, if (pressed) 0.08f else 0.14f)
             strokeWidth = XianDims.HAIRLINE * density
         }
         val cy = body.centerY()

@@ -93,11 +93,11 @@ object XianDims {
     const val FS_TITLE = 30f
     const val FS_H1 = 26f
     const val FS_H2 = 20f
-    const val FS_BODY = 15f
-    const val FS_BUTTON = 14f
-    const val FS_LABEL = 11f
-    const val FS_EYEBROW = 10f
-    const val FS_TINY = 10f
+    const val FS_BODY = 17f
+    const val FS_BUTTON = 15.5f
+    const val FS_LABEL = 13f
+    const val FS_EYEBROW = 11.5f
+    const val FS_TINY = 11.5f
 
     // ── 字距（em）── 原型里的 letter-spacing ──────────────────────────
     const val LS_TITLE = 0.30f

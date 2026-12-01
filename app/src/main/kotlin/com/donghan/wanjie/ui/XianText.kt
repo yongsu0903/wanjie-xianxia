@@ -30,6 +30,10 @@ class XianText(assets: AssetManager, private val res: Resources) {
 
     val serif: Typeface
 
+    /** 全局三档字号缩放（1.0=标准 / 1.12=偏大 / 1.25=大字）。 */
+    @Volatile
+    var fontScale: Float = 1.0f
+
     init {
         var ok = false
         val face: Typeface = try {
@@ -53,7 +57,7 @@ class XianText(assets: AssetManager, private val res: Resources) {
         }
 
     fun sp(v: Float): Float =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, res.displayMetrics)
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v * fontScale, res.displayMetrics)
 
     fun dp(v: Float): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, res.displayMetrics)

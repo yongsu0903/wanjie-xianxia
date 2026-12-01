@@ -64,6 +64,7 @@ object PortraitLayout {
     }
 
     private const val EPS = 0.5f
+    private const val NO_LINE_START_PUNCT = "，。！？；：、」』”）》】…—,.!?;:)"
 
     /** 左侧功能栏的十项。 */
     val PANELS = listOf("道体", "功法", "法宝", "储物", "丹房", "洞府", "人际", "宗门", "天下", "纪事")
@@ -263,11 +264,17 @@ object PortraitLayout {
             }
             cur.append(ch)
             if (measure(cur.toString()) > maxWidth && cur.length > 1) {
-                // 退掉刚加的这个字，另起一行 —— 保证每行都不超宽
-                cur.setLength(cur.length - 1)
-                lines += cur.toString()
-                cur.setLength(0)
-                cur.append(ch)
+                if (ch in NO_LINE_START_PUNCT) {
+                    // 避头标点：允许尾随标点留在当前行末，避免「，」「。」孤悬行首
+                    lines += cur.toString()
+                    cur.setLength(0)
+                } else {
+                    // 退掉刚加的这个字，另起一行 —— 保证每行都不超宽
+                    cur.setLength(cur.length - 1)
+                    lines += cur.toString()
+                    cur.setLength(0)
+                    cur.append(ch)
+                }
             }
         }
         if (cur.isNotEmpty()) lines += cur.toString()

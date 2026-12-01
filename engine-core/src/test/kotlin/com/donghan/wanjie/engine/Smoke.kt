@@ -722,7 +722,14 @@ fun main() {
 
         check(XianAi.shouldUseCacheControl(XianAi.Config(model = "claude-3-5-sonnet"))) { "Claude 模型应自动开启显式 cache_control" }
         check(!XianAi.shouldUseCacheControl(XianAi.Config(model = "deepseek-chat"))) { "DeepSeek 默认走自动前缀缓存" }
-        line("    前缀排序 · DeepSeek/OpenAI/Anthropic 缓存命中率解析 · cache_control 判定 全过")
+        // 流式 chunk 中 content:null 不得被拼成字面量 "null"
+        val nullDelta = XianAi.parseStreamDelta("""data: {"choices":[{"delta":{"content":null,"reasoning_content":"思考中"}}]}""")
+        checkEq(nullDelta, null, "流式 content:null 必须返回 null 而非字面量 \"null\"")
+        val wrappedPunct = PortraitLayout.wrapLines("剑气纵横，一剑霜寒。", 40f) { it.length * 10f }
+        check(wrappedPunct.none { it.startsWith("，") || it.startsWith("。") }) {
+            "折行不应把标点放到行首：$wrappedPunct"
+        }
+        line("    前缀排序 · 缓存命中率解析 · 流式 JsonNull 防护 · 避头标点折行 全过")
     }
 
     // ── 十六 · 玄曜星穹布局几何 / 九州星轨舆图 / 双列按钮 / 状态角标 ──
@@ -776,11 +783,126 @@ fun main() {
         line("    星穹几何 · 双列网格 · 九州星轨舆图 · 四大类角标 全过")
     }
 
+    // ── 十七 · AAA v2.0 Phase 1（天象灵潮 / 流派Build / 秘境5步 / 悬赏 / 师徒道侣）──
+    line("\n[17] AAA v2.0 Phase 1：天象灵潮、流派共鸣与临战三策略、5步秘境、宗门悬赏、师徒道侣")
+    run {
+        val base = Timeline.startNewGame(
+            gameId = "g-aaa-v2", name = "顾清玄", title = "星尘",
+            origin = CharacterGen.Origin.NOBLE, path = CharacterGen.Path.SWORD,
+            root = CharacterGen.SpiritRoot(1, "金灵根", "", intArrayOf(4, 0, 0, 0, 0)),
+            wisdomScore = 13, applyOriginPerks = true,
+        )
+        // 1. 十年天象灵潮确定性轮换与物价联动
+        checkEq(CelestialTide.currentOf(base), CelestialTide.Tide.SPIRIT_SURGE, "首十年应为灵潮盛世")
+        val droughtPrice = ContentCatalog.buyPrice("juqi_dan", base.region, CelestialTide.Tide.SPIRIT_DROUGHT)
+        val surgePrice = ContentCatalog.buyPrice("juqi_dan", base.region, CelestialTide.Tide.SPIRIT_SURGE)
+        check(droughtPrice > surgePrice) { "末法灵枯物价应高于灵潮盛世：$droughtPrice vs $surgePrice" }
+
+        // 2. 流派词条共鸣与临战三策略克制
+        val swordArt = ArtifactInstance("sw_1", "sword_zhaoye", runes = 4, natal = true)
+        val swordBuildSt = base.copy(artifacts = listOf(swordArt), equippedArtifactId = "sw_1")
+        val evaluated = BuildSynergy.evaluate(swordBuildSt)
+        check(evaluated.has3(BuildSynergy.Archetype.SWORD_INTENT)) { "剑修+4纹本命照夜应激活剑意凌霄3件共鸣" }
+        check(BuildSynergy.stanceCounterDelta(BuildSynergy.CombatStance.AGGRESSIVE, BuildSynergy.CombatStance.DEFENSIVE) > 0.0) {
+            "强攻应克制守御"
+        }
+
+        // 3. 秘境 5 步 Roguelike 步进与提前撤离
+        val expStart = (PanelActions.dispatch(base.copy(spiritStones = 100), "expedition:start") as PanelActions.Result.Ok).state
+        check(expStart.activeExpedition != null && expStart.activeExpedition!!.step == 0) { "秘境应从第 0 步开启" }
+        val expStep1 = (PanelActions.dispatch(expStart, "expedition:clever") as PanelActions.Result.Ok).state
+        check((expStep1.activeExpedition?.step ?: 0) >= 1) { "秘境抉择应推进步数" }
+        val expOut = (PanelActions.dispatch(expStep1, "expedition:extract") as PanelActions.Result.Ok).state
+        check(expOut.activeExpedition == null && expOut.elapsedDays > expStart.elapsedDays) {
+            "携宝撤离应结束秘境并按流速推进外界天数"
+        }
+
+        // 4. 宗门悬赏榜交付与拜师/结道侣
+        val sectSt = (PanelActions.joinSect(base.copy(spiritStones = 100), "taixu") as PanelActions.Result.Ok).state
+        checkEq(sectSt.bounties.size, 3, "入门应生成 3 张宗门悬赏令")
+        val deliverB = sectSt.bounties.first { it.kind == "deliver" }
+        val doneB = (PanelActions.dispatch(sectSt.withItemDelta(deliverB.reqItemId, deliverB.reqItemCount), "bounty:do:${deliverB.id}") as PanelActions.Result.Ok).state
+        check(doneB.sectContribution >= deliverB.rewardContribution) { "交付悬赏应获得宗门贡献" }
+
+        val bonded = base.withAffinityDelta("yunqingzi", 80).withAffinityDelta("suhongyi", 90)
+        val withMentor = (PanelActions.dispatch(bonded, "social:mentor:yunqingzi") as PanelActions.Result.Ok).state
+        val withBoth = (PanelActions.dispatch(withMentor, "social:companion:suhongyi") as PanelActions.Result.Ok).state
+        checkEq(withBoth.mentorNpcId, "yunqingzi", "拜师应落盘师尊")
+        checkEq(withBoth.companionNpcId, "suhongyi", "结道侣应落盘道侣")
+        check(ActionResolver.cultivationEfficiency(withBoth) > ActionResolver.cultivationEfficiency(withMentor)) {
+            "结道侣后双修修得效率应提升"
+        }
+        line("    十年天象 · 流派Build与三策略 · 5步秘境 · 宗门悬赏 · 师徒道侣 全过")
+    }
+
     // 创角流程与界面布局（分域独立文件 SmokeCreation.kt，这里只占一行调用）
     runCreationAndLayoutChecks(
         line = { line(it) },
         count = { n -> checks += n },
     )
+
+    // ── 十八 · 3A Phase 3-6 纯引擎（拍卖/器灵/世界大劫/万界图鉴/分境引导）────
+    line("\n[18] 三轮拍卖会、本命器灵、跨十年世界大劫、万界图鉴与分境引导")
+    run {
+        val st0 = Timeline.startNewGame(
+            gameId = "g-aaa-p36", name = "顾长青", title = "",
+            origin = CharacterGen.Origin.MERCHANT, path = CharacterGen.Path.SWORD,
+            root = CharacterGen.SpiritRoot(1, "金灵根", "", intArrayOf(5, 0, 0, 0, 0)),
+            wisdomScore = 15,
+        ).copy(tier = 3, spiritStones = 2000).withItemDelta("lingcao", 10).withItemDelta("shougu", 10)
+
+        // 1. 拍卖会开拍 + 暗标 + 散场截杀
+        val aucStart = PanelActions.dispatch(st0, "auction:start")
+        check(aucStart is PanelActions.Result.Ok) { "开启拍卖会应成功：$aucStart" }
+        var aucSt = (aucStart as PanelActions.Result.Ok).state
+        check(aucSt.activeAuction != null) { "拍卖态不应为空" }
+        for (i in 0 until 3) {
+            val curA = aucSt.activeAuction ?: break
+            if (curA.wonPendingAmbush) break
+            val bRes = PanelActions.dispatch(aucSt, "auction:bid:sealed") as PanelActions.Result.Ok
+            aucSt = bRes.state
+        }
+        if (aucSt.activeAuction?.wonPendingAmbush == true) {
+            val ambRes = PanelActions.dispatch(aucSt, "auction:ambush:escort") as PanelActions.Result.Ok
+            aucSt = ambRes.state
+        }
+        check(aucSt.activeAuction == null) { "拍卖会完整流程结束后应清空 activeAuction" }
+
+        // 2. 本命法宝五纹觉醒温养器灵 + 闭关成长
+        val natalInst = ArtifactInstance("qingshuang_1", "qingshuang", runes = 5, natal = true)
+        val spBase = st0.copy(artifacts = listOf(natalInst), equippedArtifactId = natalInst.uid)
+        val spRes = PanelActions.dispatch(spBase, "spirit:awaken:${ArtifactSpirit.KIND_NURTURED}")
+        check(spRes is PanelActions.Result.Ok) { "五纹本命法宝应可觉醒温养器灵：$spRes" }
+        val spSt = (spRes as PanelActions.Result.Ok).state
+        check(spSt.natalArtifact()?.spirit?.kind == ArtifactSpirit.KIND_NURTURED) { "器灵类型不符" }
+        val (grown, growNote) = ArtifactSpirit.growOnCultivate(spSt, 90)
+        check(grown.natalArtifact()?.spirit?.level == 2 && growNote != null) { "闭关 90 天应使温养器灵升至 2 阶" }
+
+        // 3. 跨十年世界线危机：前兆 -> 爆发 -> 抉择清算
+        val crisisBase = st0.copy(elapsedDays = 31 * Lifespan.DAYS_PER_YEAR)
+        val (c1, e1) = WorldCrisis.sync(crisisBase)
+        check(c1.worldCrisis?.stage == WorldCrisis.STAGE_OMEN && e1 != null) { "应触发前兆筹备期" }
+        val (c2, e2) = WorldCrisis.sync(c1.copy(elapsedDays = c1.worldCrisis!!.stageEndDay + 1))
+        check(c2.worldCrisis?.stage == WorldCrisis.STAGE_CLIMAX && e2 != null) { "满 3 年应进入决战爆发期" }
+        val cChoice = PanelActions.dispatch(c2, "crisis:fight")
+        check(cChoice is PanelActions.Result.Ok) { "决战期应可选择参战立功：$cChoice" }
+        check((cChoice as PanelActions.Result.Ok).state.worldCrisis?.resolved == true) { "抉择后危机应标记为已清算" }
+
+        // 4. 万界图鉴跨存档记录与天命解锁
+        val arch = MetaArchive.record(
+            MetaArchive.Archive(),
+            st0.copy(nemesis = Nemesis("沈石", "不照剑客", "body", dead = true), ending = "ascend"),
+            secretRealmCleared = true,
+        )
+        check(arch.unlockedFates().size == MetaArchive.FATE_PERKS.size) { "满足四项里程碑后应解锁全部天命" }
+        val ngPlus = MetaArchive.applyUnlockedFates(st0.copy(spiritStones = 0), arch)
+        check(ngPlus.spiritStones >= 450 && ngPlus.countOf("xuming_dan") >= 1) { "二周目天命遗泽未生效" }
+
+        // 5. 分境渐进引导非空
+        check(RealmGuidance.hintFor(st0).isNotBlank()) { "分境引导不应为空" }
+        checks += 10
+        line("    三轮拍卖 · 本命器灵 · 三阶段世界危机 · 万界图鉴命格树 · 分境引导 全过")
+    }
 
     // ── 汇总 ────────────────────────────────────────────────────────
     line("\n" + "═".repeat(64))

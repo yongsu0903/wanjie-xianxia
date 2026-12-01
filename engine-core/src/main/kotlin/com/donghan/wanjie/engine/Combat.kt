@@ -41,18 +41,41 @@ object Combat {
     /**
      * 计算玩家对阵指定境界对手的引擎胜率（单一事实源，供 [arbitrateOutcome] 与 [powerAnchor] 共用）。
      */
-    fun winChanceFor(state: RunState, enemyRealm: Int): Double {
+    fun winChanceFor(
+        state: RunState,
+        enemyRealm: Int,
+        stance: BuildSynergy.CombatStance = BuildSynergy.stanceOf(state.combatStance),
+        enemyStance: BuildSynergy.CombatStance? = null,
+    ): Double {
         val enemyTier = enemyRealm.coerceIn(0, RealmCatalog.maxTier)
         val gap = (state.tier - enemyTier).coerceIn(-MAX_TIER_GAP, MAX_TIER_GAP)
         val profile = ActionResolver.combatProfile(state)
+        val build = BuildSynergy.evaluate(state)
+
+        val swordBonus = if (build.has2(BuildSynergy.Archetype.SWORD_INTENT)) 0.06 else 0.0
+        val toxicBonus = if (build.has3(BuildSynergy.Archetype.TOXIC_ALCHEMY)) (state.pillToxicity / 10) * 0.015 else 0.0
+        val demonBonus = if (build.has3(BuildSynergy.Archetype.BLOOD_DEMON) && state.innerDemon >= 40) 0.08 else 0.0
+        val injuryPen = if (state.injured && !build.has2(BuildSynergy.Archetype.IRON_BODY)) 0.12 else 0.0
+        val stanceMod = when (stance) {
+            BuildSynergy.CombatStance.AGGRESSIVE -> 0.06
+            BuildSynergy.CombatStance.DEFENSIVE -> -0.04
+            BuildSynergy.CombatStance.GAMBIT -> if (gap < 0) 0.12 else 0.0
+        }
+        val counterMod = if (enemyStance != null) BuildSynergy.stanceCounterDelta(stance, enemyStance) else 0.0
+
         return (
             0.55 +
                 gap * 0.16 +
                 profile.hurtReducePct * 0.004 +
-                (profile.lootMultiplier - 1.0) * 0.12 -
-                (if (state.injured) 0.12 else 0.0) -
+                (profile.lootMultiplier - 1.0) * 0.12 +
+                swordBonus +
+                toxicBonus +
+                demonBonus +
+                stanceMod +
+                counterMod -
+                injuryPen -
                 (if (state.pillToxicity >= 80) 0.08 else 0.0)
-            ).coerceIn(0.08, 0.94)
+            ).coerceIn(0.08, 0.95)
     }
 
     /**
@@ -125,7 +148,15 @@ object Combat {
             val qiGain = if (overpowered) (state.breakthroughCost * 0.18).toInt() else
                 (state.breakthroughCost * 0.06).toInt()
             val baseStones = if (overpowered) 40 + rng.nextInt(60) else 10 + rng.nextInt(30)
-            val stones = (baseStones * profile.lootMultiplier).toInt().coerceAtLeast(1)
+            val stance = BuildSynergy.stanceOf(state.combatStance)
+            val build = BuildSynergy.evaluate(state)
+            val stanceLoot = when (stance) {
+                BuildSynergy.CombatStance.AGGRESSIVE -> if (build.has2(BuildSynergy.Archetype.SWORD_INTENT)) 1.55 else 1.25
+                BuildSynergy.CombatStance.GAMBIT -> 1.80
+                else -> 1.0
+            }
+            val stones = (baseStones * profile.lootMultiplier * stanceLoot * CelestialTide.currentOf(state).lootMult)
+                .toInt().coerceAtLeast(1)
 
             // 受伤概率：越阶 55%，平级 20%，打弱的 5%（受法宝与功法护体减免）
             val baseHurtChance = when {
@@ -164,8 +195,9 @@ object Combat {
                 gap >= 1 -> 10
                 else -> 4
             }
-            val dieChance = (baseDieChance - profile.deathReducePct).coerceAtLeast(1)
-            val death = rng.nextInt(100) < dieChance
+            val iron3 = BuildSynergy.evaluate(state).has3(BuildSynergy.Archetype.IRON_BODY)
+            val dieChance = if (iron3) 0 else (baseDieChance - profile.deathReducePct).coerceAtLeast(1)
+            val death = dieChance > 0 && rng.nextInt(100) < dieChance
 
             Consequence(
                 qiDelta = -qiLoss,

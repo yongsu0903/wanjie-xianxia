@@ -8,6 +8,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.BufferedReader
 import java.net.HttpURLConnection
@@ -158,9 +159,9 @@ object XianAi {
         return runCatching {
             val root = json.parseToJsonElement(payload).jsonObject
             val first = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: return null
-            val delta = first["delta"]?.jsonObject?.get("content")?.jsonPrimitive?.content
+            val delta = first["delta"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
             if (!delta.isNullOrEmpty()) return delta
-            first["message"]?.jsonObject?.get("content")?.jsonPrimitive?.content
+            first["message"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
         }.getOrNull()
     }
 
@@ -465,7 +466,7 @@ object XianAi {
         val choices: JsonArray = root["choices"]?.jsonArray ?: return ""
         val first: JsonObject = choices.firstOrNull()?.jsonObject ?: return ""
         val message = first["message"]?.jsonObject ?: return ""
-        return message["content"]?.jsonPrimitive?.content ?: ""
+        return message["content"]?.jsonPrimitive?.contentOrNull ?: ""
     }
 
     private fun msg(role: String, content: String) = buildJsonObject {

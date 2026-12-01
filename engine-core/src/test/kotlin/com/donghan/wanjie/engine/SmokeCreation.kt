@@ -1326,6 +1326,7 @@ fun runCreationAndLayoutChecks(line: (String) -> Unit, count: (Int) -> Unit) {
         // 天下按钮必须只指向「别处」——
         // 开出「前往当前所在地」这种按钮，点下去只会被拒绝
         val moveActions = PanelContent.of(PanelContent.PANEL_WORLD, st).actions
+            .filter { it.id.startsWith("move:") }
         require(moveActions.size == ContentCatalog.REGIONS.size - 1) {
             "天下应有 ${ContentCatalog.REGIONS.size - 1} 个「前往」按钮，实际 ${moveActions.size}"
         }

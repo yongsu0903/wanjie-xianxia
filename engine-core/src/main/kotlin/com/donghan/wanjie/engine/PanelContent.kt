@@ -230,6 +230,18 @@ object PanelContent {
         if (s.ending.isNotEmpty()) {
             out += Row(Kind.EMPHASIS, "本世终局", ContentCatalog.endingLabel(s.ending))
         }
+        val build = BuildSynergy.evaluate(s)
+        out += Row(if (build.active.isNotEmpty()) Kind.EMPHASIS else Kind.FIELD, "流派共鸣", build.summaryLabel())
+        val stance = BuildSynergy.stanceOf(s.combatStance)
+        out += Row(Kind.FIELD, "临战策略", "${stance.label}（${stance.desc}）")
+        if (s.mentorNpcId.isNotEmpty()) {
+            val mName = ContentCatalog.npcOf(s.mentorNpcId)?.name ?: s.mentorNpcId
+            out += Row(Kind.EMPHASIS, "师尊", "$mName（冲关+5% · 败损减半）")
+        }
+        if (s.companionNpcId.isNotEmpty()) {
+            val cName = ContentCatalog.npcOf(s.companionNpcId)?.name ?: s.companionNpcId
+            out += Row(Kind.EMPHASIS, "道侣", "$cName（双修+12% · 化毒清魔翻倍）")
+        }
         val mainTech = ContentCatalog.techniqueOf(s.mainTechnique)
         out += Row(Kind.FIELD, "主修", mainTech?.name ?: "未指定（各法兼修）")
         val eq = s.equippedArtifact()
@@ -266,7 +278,14 @@ object PanelContent {
                 Action("ending:gate", "终局·叩万界之门", "携本界残法步入诸天裂缝", true),
             )
         }
-        return emptyList()
+        return BuildSynergy.CombatStance.entries.map { st ->
+            Action(
+                id = "stance:${st.id}",
+                label = if (s.combatStance == st.id) "✦ ${st.label}" else "切${st.label}",
+                detail = if (s.combatStance == st.id) "当前临战策略" else st.desc.take(14),
+                enabled = s.combatStance != st.id,
+            )
+        }
     }
 
     private fun toxicityLabel(tox: Int): String = when {
@@ -508,6 +527,20 @@ object PanelContent {
                         enabled = ok,
                     )
                 }
+            }
+            if (art.natal && art.runes >= ArtifactSpirit.MIN_RUNES_FOR_SPIRIT && art.spirit == null) {
+                out += Action(
+                    id = "spirit:awaken:${ArtifactSpirit.KIND_NURTURED}",
+                    label = "温养自生器灵",
+                    detail = "耗 150 灵石 + 灵草×3 · 忠心护主，随闭关成长永不反噬",
+                    enabled = !s.dead && s.spiritStones >= 150 && s.countOf("lingcao") >= 3,
+                )
+                out += Action(
+                    id = "spirit:awaken:${ArtifactSpirit.KIND_DEMON_BOUND}",
+                    label = "强塞妖魂入器",
+                    detail = "耗 120 灵石 + 兽骨×3 · 战力暴涨，每战滋生心魔且败北或反噬",
+                    enabled = !s.dead && s.spiritStones >= 120 && s.countOf("shougu") >= 3,
+                )
             }
             if (s.natalArtifact() == null && !art.flawed) {
                 val ok = !s.dead && s.tier >= 1 && s.spiritStones >= ContentCatalog.NATAL_BIND_STONES
@@ -939,6 +972,12 @@ object PanelContent {
                     enabled = ok,
                 )
             }
+            if (!s.dead && s.mentorNpcId.isEmpty() && rel.affinity >= PanelActions.MENTOR_AFFINITY) {
+                out += Action("social:mentor:${npc.id}", "拜${npc.name}为师", "冲关+5%·败损减半", true)
+            }
+            if (!s.dead && s.companionNpcId.isEmpty() && rel.affinity >= PanelActions.COMPANION_AFFINITY) {
+                out += Action("social:companion:${npc.id}", "与${npc.name}结道侣", "双修+12%·化毒翻倍", true)
+            }
         }
         return out
     }
@@ -1005,7 +1044,7 @@ object PanelContent {
         return out
     }
 
-    private val RANKS = listOf(
+    val RANKS = listOf(
         "外门弟子" to 0,
         "内门弟子" to 30,
         "亲传弟子" to 80,
@@ -1058,6 +1097,16 @@ object PanelContent {
                     enabled = ok,
                 )
             }
+            val synced = SectBounty.sync(s)
+            for (b in synced.bounties.filter { !it.done }) {
+                val ok = if (b.kind == "deliver") s.countOf(b.reqItemId) >= b.reqItemCount else true
+                out += Action(
+                    id = "bounty:do:${b.id}",
+                    label = "悬赏·${b.title}",
+                    detail = if (ok) "贡献+${b.rewardContribution}·灵石+${b.rewardStones}" else "材料不足",
+                    enabled = ok,
+                )
+            }
             out += Action(
                 id = "sect:leave",
                 label = "背出${mine.name}",
@@ -1086,6 +1135,37 @@ object PanelContent {
     fun worldRows(s: RunState): List<Row> {
         val out = mutableListOf<Row>()
         val here = s.region
+        val crisis = s.worldCrisis
+        if (crisis != null) {
+            out += Row(Kind.SECTION, "", "九州大劫")
+            out += Row(
+                if (crisis.stage == WorldCrisis.STAGE_CLIMAX && !crisis.resolved) Kind.WARN else Kind.EMPHASIS,
+                crisis.name,
+                "${crisis.stageLabel}" + if (crisis.summary.isNotBlank()) " · ${crisis.summary}" else "",
+            )
+        }
+        val auc = s.activeAuction
+        if (auc != null) {
+            out += Row(Kind.SECTION, "", "万宝拍卖会")
+            val aucStatus = if (auc.wonPendingAmbush) {
+                "已落槌成交（${auc.currentBid} 灵石）· 散场杀机四伏！"
+            } else {
+                "第 ${auc.round}/${auc.maxRounds} 轮 · 当前价 ${auc.currentBid} 灵石"
+            }
+            out += Row(Kind.EMPHASIS, auc.lotName, aucStatus)
+            auc.log.takeLast(2).forEach { line ->
+                out += Row(Kind.FIELD, "拍卖录", line)
+            }
+        }
+        val tide = CelestialTide.currentOf(s)
+        out += Row(Kind.SECTION, "十年天象", "")
+        out += Row(Kind.EMPHASIS, tide.label, "余约 ${CelestialTide.yearsUntilNext(s.elapsedDays)} 年 · 修得×${String.format("%.2f", tide.qiMult)}")
+        out += Row(Kind.FIELD, "", tide.desc)
+        s.activeExpedition?.let { exp ->
+            out += Row(Kind.SECTION, "秘境探险 · ${exp.realmName}", "")
+            out += Row(Kind.EMPHASIS, "第 ${exp.step + 1}/5 步", "${exp.currentNode?.title ?: "核心"} · 煞气 ${exp.tension}%")
+            out += Row(Kind.FIELD, "暂存战利", "灵石 ${exp.lootStones} · 灵物 ${exp.lootItems.values.sum()} 件")
+        }
 
         ContentCatalog.worldEventOf(s.activeWorldEvent)?.let { ev ->
             val leftDays = (s.worldEventExpireDays - s.elapsedDays).coerceAtLeast(0)
@@ -1134,6 +1214,44 @@ object PanelContent {
 
     private fun worldActions(s: RunState): List<Action> {
         val out = mutableListOf<Action>()
+        val crisis = s.worldCrisis
+        if (crisis != null && crisis.stage == WorldCrisis.STAGE_CLIMAX && !crisis.resolved) {
+            out += Action("crisis:fight", "大劫·参战立功", "直面「${crisis.name}」，胜则得重赏与封号", !s.dead)
+            out += Action("crisis:plunder", "大劫·趁火打劫", "搜刮战火遗宝（丰厚灵石玄铁，心魔 +15）", !s.dead)
+            out += Action("crisis:seclude", "大劫·避世封山", "静心潜修避劫（得修为且清心魔）", !s.dead)
+        }
+        val auc = s.activeAuction
+        if (auc != null) {
+            if (auc.wonPendingAmbush) {
+                val fee = (auc.currentBid * 0.20).toInt().coerceAtLeast(25)
+                out += Action("auction:ambush:escort", "散场·雇护卫 ($fee 灵石)", "花钱消灾，稳妥携宝回府", !s.dead && s.spiritStones >= fee)
+                out += Action("auction:ambush:disguise", "散场·乔装绕道", "凭境界隐匿身形脱身", !s.dead)
+                out += Action("auction:ambush:fight", "散场·正面反杀", "以当前临战策略反杀劫修夺宝", !s.dead)
+            } else {
+                val rBid = (auc.currentBid * 1.15).toInt().coerceAtLeast(auc.currentBid + 15)
+                val sBid = (auc.currentBid * 1.35).toInt().coerceAtLeast(auc.currentBid + 15)
+                out += Action("auction:bid:raise", "举牌加价 ($rBid 灵石)", "稳步跟价（+15%）", !s.dead && s.spiritStones >= rBid)
+                out += Action("auction:bid:sealed", "暗标镇场 ($sBid 灵石)", "高价震慑宗门托儿（+35%）", !s.dead && s.spiritStones >= sBid)
+                out += Action("auction:bid:withdraw", "放下号牌离场", "放弃本次竞拍，无损失", !s.dead)
+            }
+        } else if (s.tier >= 1) {
+            out += Action("auction:start", "步入万宝拍卖会", "开启 3 轮压轴珍宝竞拍（含散场截杀博弈）", !s.dead)
+        }
+        val exp = s.activeExpedition
+        if (exp != null && !s.dead) {
+            out += Action("expedition:assault", "秘境·强行破关", "高回报 · 煞气+18", true)
+            out += Action("expedition:clever", "秘境·巧取绕行", "稳妥 · 靠悟性", true)
+            if (exp.canExtract) {
+                out += Action("expedition:extract", "见好就收·携宝撤离", "带走 ${exp.lootStones} 灵石", true)
+            }
+        } else if (!s.dead) {
+            out += Action(
+                "expedition:start",
+                "深入古修秘境（5步）",
+                if (s.spiritStones < SecretRealm.ENTRY_STONES) "灵石不足(${SecretRealm.ENTRY_STONES})" else "${SecretRealm.ENTRY_STONES}灵石 · 步进夺宝",
+                s.spiritStones >= SecretRealm.ENTRY_STONES,
+            )
+        }
         val ev = ContentCatalog.worldEventOf(s.activeWorldEvent)
         if (ev != null && !s.worldEventDone) {
             when (ev.id) {

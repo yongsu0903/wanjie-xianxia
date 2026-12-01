@@ -42,6 +42,7 @@ object CelestialDraw {
         art: XianArt,
         sceneBmp: Bitmap?,
         phaseSec: Float,
+        tide: com.donghan.wanjie.engine.CelestialTide.Tide? = null,
     ) {
         // 1. 深玄夜靛竖向渐变底
         sp.shader = LinearGradient(
@@ -88,10 +89,14 @@ object CelestialDraw {
             val sx = ((i * 197 + 43) % 1000) / 1000f * W
             val sy = ((i * 353 + 17) % 1000) / 1000f * (H * 0.65f)
             val twinkle = (0.35f + 0.65f * ((sin(phaseSec * 1.4 + i * 1.7) + 1.0) * 0.5)).toFloat()
-            p.color = XianMaterial.withAlpha(
-                if (i % 3 == 0) XianPalette.accentHi else XianPalette.astralHi,
-                0.28f * twinkle,
-            )
+            val starCol = when (tide) {
+                com.donghan.wanjie.engine.CelestialTide.Tide.SPIRIT_SURGE -> if (i % 2 == 0) XianPalette.accentHi else XianPalette.jade
+                com.donghan.wanjie.engine.CelestialTide.Tide.THUNDER_SEASON -> if (i % 2 == 0) XianPalette.astralHi else XianPalette.accentHi
+                com.donghan.wanjie.engine.CelestialTide.Tide.RIFT_OMEN -> if (i % 3 == 0) XianPalette.danger else XianPalette.astral
+                com.donghan.wanjie.engine.CelestialTide.Tide.SPIRIT_DROUGHT -> XianPalette.text3
+                null -> if (i % 3 == 0) XianPalette.accentHi else XianPalette.astralHi
+            }
+            p.color = XianMaterial.withAlpha(starCol, 0.30f * twinkle)
             val r = if (i % 5 == 0) 2.2f else 1.2f
             canvas.drawCircle(sx, sy, r, p)
         }
@@ -363,7 +368,7 @@ object CelestialDraw {
             text.drawTextCentered(canvas, n.name, n.cx, n.cy + coreR + 13f * density, lblP)
 
             val reg = ContentCatalog.regionOf(n.regionId)
-            val subP = text.paint(9f, XianPalette.text3)
+            val subP = text.paint(11f, XianPalette.text2)
             text.drawTextCentered(
                 canvas,
                 "灵${String.format("%.1f", reg.spirit)} 商${String.format("%.1f", reg.trade)}",
@@ -376,7 +381,8 @@ object CelestialDraw {
             )
         }
 
-        val hintP = text.paint(9f, XianPalette.text3)
+        CelestialViews.drawWorldOverlayBadges(canvas, mapRect, s, text, density)
+        val hintP = text.paint(11f, XianPalette.text2)
         canvas.drawText("轻触星域节点即可直赴（耗 ${com.donghan.wanjie.engine.PanelActions.MOVE_COST_STONES} 灵石）", mapRect.left + 10f * density, mapRect.bottom - 8f * density, hintP)
         return hitList
     }
@@ -421,6 +427,7 @@ object CelestialDraw {
         val tagText = buildList {
             if (equipped) add("佩带")
             if (artInst.natal) add("本命")
+            artInst.spirit?.let { add("${it.name}·${it.level}阶") }
             if (artInst.flawed) add("半截纹")
         }.joinToString("·")
         if (tagText.isNotEmpty()) {
@@ -447,7 +454,7 @@ object CelestialDraw {
             canvas.drawCircle(px, py, pipR, p)
             px += 12f * density
         }
-        val descP = text.paint(9.5f, XianPalette.text2)
+        val descP = text.paint(11f, XianPalette.text2)
         canvas.drawText("${artInst.runes}/${ContentCatalog.MAX_RUNES}纹", px + 4f * density, py + 3.5f * density, descP)
     }
 

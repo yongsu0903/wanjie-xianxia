@@ -39,6 +39,17 @@ object PanelActions {
         id.startsWith("market:buy:") -> buyMarketItem(state, id.removePrefix("market:buy:"))
         id.startsWith("market:sell:") -> sellMarketItem(state, id.removePrefix("market:sell:"))
         id == "sect:leave" -> leaveSect(state)
+        id.startsWith("stance:") -> setCombatStance(state, id.removePrefix("stance:"))
+        id == "expedition:start" -> startExpedition(state)
+        id.startsWith("expedition:") -> stepExpedition(state, id.removePrefix("expedition:"))
+        id == "auction:start" -> startAuction(state)
+        id.startsWith("auction:bid:") -> bidAuction(state, id.removePrefix("auction:bid:"))
+        id.startsWith("auction:ambush:") -> resolveAuctionAmbush(state, id.removePrefix("auction:ambush:"))
+        id.startsWith("spirit:awaken:") -> ArtifactSpirit.awaken(state, id.removePrefix("spirit:awaken:"))
+        id.startsWith("crisis:") -> WorldCrisis.choose(state, id.removePrefix("crisis:"))
+        id.startsWith("bounty:do:") -> completeBounty(state, id.removePrefix("bounty:do:"))
+        id.startsWith("social:mentor:") -> apprenticeMentor(state, id.removePrefix("social:mentor:"))
+        id.startsWith("social:companion:") -> bondCompanion(state, id.removePrefix("social:companion:"))
         id.startsWith("pill:") -> consumePill(state, id.removePrefix("pill:"))
         id == "alchemy:furnace" -> upgradeFurnace(state)
         id.startsWith("alchemy:brew:") -> brewPill(state, id.removePrefix("alchemy:brew:"))
@@ -509,7 +520,7 @@ object PanelActions {
                     "${CharacterGen.GRADE_NAMES.getOrElse(sect.maxRootGrade) { "—" }}。",
             )
         }
-        val next = state.copy(sectId = sect.id, sectContribution = 0)
+        val next = SectBounty.sync(state.copy(sectId = sect.id, sectContribution = 0))
         return Result.Ok(next, "你拜入${sect.name}，从外门弟子做起。月例 ${sect.monthlyStones} 灵石。")
     }
 
@@ -957,7 +968,7 @@ object PanelActions {
             return Result.Rejected("坊市眼下不卖此物。")
         }
         val item = ContentCatalog.itemOf(itemId) ?: return Result.Rejected("没有这种货色。")
-        val price = ContentCatalog.buyPrice(itemId, state.region)
+        val price = ContentCatalog.buyPrice(itemId, state.region, CelestialTide.currentOf(state))
         checkMaterialsAndStones(state, stones = price)?.let { return it }
         val next = deductCosts(state, stones = price).withItemDelta(itemId, 1)
         return Result.Ok(next, "在${state.region.name}购入「${item.name}」×1，耗灵石 $price。")
@@ -969,7 +980,7 @@ object PanelActions {
         if (state.countOf(itemId) <= 0) {
             return Result.Rejected("你囊中没有${item.name}。")
         }
-        val price = ContentCatalog.sellPrice(itemId, state.region)
+        val price = ContentCatalog.sellPrice(itemId, state.region, CelestialTide.currentOf(state))
         val next = state.withItemDelta(itemId, -1).copy(spiritStones = state.spiritStones + price)
         return Result.Ok(next, "在${state.region.name}售出「${item.name}」×1，得灵石 $price。")
     }
@@ -1031,5 +1042,134 @@ object PanelActions {
             next.copy(history = (next.history + entry).takeLast(Timeline.HISTORY_LIMIT)),
             "本世圆满·「$title」：$desc（可携飞升道果开启下一世轮回）",
         )
+    }
+
+    // ── 临战三策略切换 ──────────────────────────────────────────────
+
+    fun setCombatStance(state: RunState, stanceId: String): Result {
+        checkAlive(state, "已无从布阵")?.let { return it }
+        val st = BuildSynergy.stanceOf(stanceId)
+        return Result.Ok(state.copy(combatStance = st.id), "临战策略已切为「${st.label}」：${st.desc}")
+    }
+
+    // ── 秘境 5 步 Roguelike 探险 ────────────────────────────────────
+
+    fun startExpedition(state: RunState): Result {
+        checkAlive(state, "已无力探秘")?.let { return it }
+        if (state.activeExpedition != null) {
+            return Result.Rejected("你已身处「${state.activeExpedition.realmName}」，请先完成或撤离。")
+        }
+        checkMaterialsAndStones(state, stones = SecretRealm.ENTRY_STONES)?.let { return it }
+        val paid = deductCosts(state, stones = SecretRealm.ENTRY_STONES)
+        val rng = Rng(paid.rngState)
+        val exp = SecretRealm.start(paid, rng)
+        val next = paid.copy(activeExpedition = exp, rngState = rng.state)
+        return Result.Ok(next, "踏入「${exp.realmName}」（共 5 步，流速 1:${exp.timeRatio}）！第 1 步：${exp.currentNode?.title}。")
+    }
+
+    fun stepExpedition(state: RunState, mode: String): Result {
+        checkAlive(state, "斯人已逝")?.let { return it }
+        val exp = state.activeExpedition ?: return Result.Rejected("眼下并未身处秘境。")
+        if (mode == "extract" && !exp.canExtract) {
+            return Result.Rejected("刚入秘境尚未斩获，至少破过第 1 步方可撤离。")
+        }
+        if (mode !in setOf("assault", "clever", "extract")) {
+            return Result.Rejected("未知秘境抉择：$mode")
+        }
+        val (next, msg) = SecretRealm.resolveChoice(state, mode)
+        return Result.Ok(next, msg)
+    }
+
+    // ── 宗门悬赏榜交付 ──────────────────────────────────────────────
+
+    fun completeBounty(state: RunState, bountyId: String): Result {
+        checkAlive(state, "已无从接榜")?.let { return it }
+        val synced = SectBounty.sync(state)
+        val b = synced.bounties.firstOrNull { it.id == bountyId }
+            ?: return Result.Rejected("悬赏榜上没有这张令。")
+        if (b.done) return Result.Rejected("这张悬赏令你已完成过了。")
+
+        if (b.kind == "deliver") {
+            if (synced.countOf(b.reqItemId) < b.reqItemCount) {
+                val n = ContentCatalog.itemOf(b.reqItemId)?.name ?: b.reqItemId
+                return Result.Rejected("上交材料不足：需 $n×${b.reqItemCount}。")
+            }
+            val nextBounties = synced.bounties.map { if (it.id == b.id) it.copy(done = true) else it }
+            val next = synced
+                .withItemDelta(b.reqItemId, -b.reqItemCount)
+                .copy(
+                    sectContribution = synced.sectContribution + b.rewardContribution,
+                    spiritStones = synced.spiritStones + b.rewardStones,
+                    bounties = nextBounties,
+                )
+            return Result.Ok(next, "交付悬赏「${b.title}」：宗门贡献 +${b.rewardContribution}、灵石 +${b.rewardStones}。")
+        }
+
+        val rng = Rng(synced.rngState)
+        val enemyTier = (synced.tier + b.dangerDelta).coerceIn(0, RealmCatalog.maxTier - 1)
+        val won = rng.nextDouble() < Combat.winChanceFor(synced, enemyTier)
+        val nextBounties = synced.bounties.map { if (it.id == b.id) it.copy(done = true) else it }
+        return if (won) {
+            val next = synced.copy(
+                sectContribution = synced.sectContribution + b.rewardContribution,
+                spiritStones = synced.spiritStones + b.rewardStones,
+                bounties = nextBounties,
+                rngState = rng.state,
+            )
+            Result.Ok(next, "悬赏「${b.title}」大捷！宗门贡献 +${b.rewardContribution}、灵石 +${b.rewardStones}。")
+        } else {
+            val next = synced.copy(injured = true, bounties = nextBounties, rngState = rng.state)
+            Result.Ok(next, "执行悬赏「${b.title}」失利，带伤撤回山门。")
+        }
+    }
+
+    // ── 拜师与结道侣 ────────────────────────────────────────────────
+
+    const val MENTOR_AFFINITY = 75
+    const val COMPANION_AFFINITY = 85
+
+    fun apprenticeMentor(state: RunState, npcId: String): Result {
+        checkAlive(state, "尘缘已了")?.let { return it }
+        if (state.mentorNpcId.isNotEmpty()) return Result.Rejected("你已拜入师门，不可二师。")
+        val npc = ContentCatalog.npcOf(npcId) ?: return Result.Rejected("没有这号人物。")
+        val aff = state.affinityOf(npcId) ?: 0
+        if (aff < MENTOR_AFFINITY) return Result.Rejected("交情未至：拜师需好感 $MENTOR_AFFINITY，现有 $aff。")
+        val next = state.copy(mentorNpcId = npcId).withItemDelta("canjuan", 1)
+        val entry = Timeline.entry(next, "你行拜师大礼，尊${npc.name}为师尊（冲关成率+5%、败损减半，赠残卷×1）。", ChronicleEntry.KIND_ENCOUNTER)
+        return Result.Ok(
+            next.copy(history = (next.history + entry).takeLast(Timeline.HISTORY_LIMIT)),
+            "拜${npc.name}为师礼成！得师门残卷×1，此后冲关成率+5%且败损减半。",
+        )
+    }
+
+    fun bondCompanion(state: RunState, npcId: String): Result {
+        checkAlive(state, "尘缘已了")?.let { return it }
+        if (state.companionNpcId.isNotEmpty()) return Result.Rejected("你已有道侣相伴，不可负心。")
+        val npc = ContentCatalog.npcOf(npcId) ?: return Result.Rejected("没有这号人物。")
+        val aff = state.affinityOf(npcId) ?: 0
+        if (aff < COMPANION_AFFINITY) return Result.Rejected("情分未深：结为道侣需好感 $COMPANION_AFFINITY，现有 $aff。")
+        val next = state.copy(companionNpcId = npcId)
+        val entry = Timeline.entry(next, "你与${npc.name}立誓结为道侣（双修修得+12%、丹毒与心魔代谢翻倍）。", ChronicleEntry.KIND_ENCOUNTER)
+        return Result.Ok(
+            next.copy(history = (next.history + entry).takeLast(Timeline.HISTORY_LIMIT)),
+            "与${npc.name}结为道侣！双修修得 +12%，丹毒与心魔代谢翻倍。",
+        )
+    }
+
+    // ── 万宝拍卖会（三轮竞价 + 散场截杀）─────────────────────────────
+
+    fun startAuction(state: RunState): Result {
+        val out = AuctionEngine.start(state)
+        return if (out.state === state) Result.Rejected(out.message) else Result.Ok(out.state, out.message)
+    }
+
+    fun bidAuction(state: RunState, mode: String): Result {
+        val out = AuctionEngine.bid(state, mode)
+        return if (out.state === state) Result.Rejected(out.message) else Result.Ok(out.state, out.message)
+    }
+
+    fun resolveAuctionAmbush(state: RunState, choice: String): Result {
+        val out = AuctionEngine.resolveAmbush(state, choice)
+        return if (out.state === state) Result.Rejected(out.message) else Result.Ok(out.state, out.message)
     }
 }

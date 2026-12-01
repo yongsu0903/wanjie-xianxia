@@ -166,6 +166,30 @@ data class RunState(
     /** 仙人期终局抉择（""=未终局，"ascend"=飞升上界，"anchor"=留世镇脉，"gate"=叩万界之门）。 */
     val ending: String = "",
 
+    /** 临战三策略偏好（aggressive / defensive / gambit）。 */
+    val combatStance: String = "aggressive",
+
+    /** 进行中的秘境 5 步 Roguelike 探险态（null=未在秘境）。 */
+    val activeExpedition: SecretRealm.ExpeditionState? = null,
+
+    /** 当前宗门半年期悬赏榜。 */
+    val bounties: List<SectBounty.Bounty> = emptyList(),
+    val bountyCycle: Int = -1,
+
+    /** 师尊与道侣 npcId（每世各至多一人）。 */
+    val mentorNpcId: String = "",
+    val companionNpcId: String = "",
+
+    /** 进行中的万宝拍卖会（三轮竞价 + 散场截杀）。 */
+    val activeAuction: AuctionEngine.AuctionState? = null,
+
+    /** 跨十年三阶段世界线大危机（北渊裂缝 / 正魔大战）。 */
+    val worldCrisis: WorldCrisis.CrisisState? = null,
+    val lastCrisisCycle: Int = -1,
+
+    /** 本世已通关 5 步秘境核心次数（供万界图鉴里程碑统计）。 */
+    val secretRealmsCleared: Int = 0,
+
     /** 轮回转世次数（0=第一世）。 */
     val pastLives: Int = 0,
 
@@ -343,6 +367,7 @@ data class ArtifactInstance(
     val runes: Int = 1,
     val flawed: Boolean = false,
     val natal: Boolean = false,
+    val spirit: ArtifactSpirit.SpiritState? = null,
 )
 
 /**

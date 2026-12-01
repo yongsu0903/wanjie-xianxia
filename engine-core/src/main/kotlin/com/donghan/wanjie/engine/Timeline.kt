@@ -58,10 +58,11 @@ object Timeline {
             ActionResolver.Kind.TRAVEL -> -2
             ActionResolver.Kind.MARKET -> 0
         }
-        if (detox != 0) next = next.withToxicityDelta(detox)
-        // 心魔消长：魔道/邪修闭关易生心魔（+6），打坐清心可化去心魔（-4）
+        val compMult = if (next.companionNpcId.isNotEmpty()) 2 else 1
+        if (detox != 0) next = next.withToxicityDelta(detox * compMult)
+        // 心魔消长：魔道/邪修闭关易生心魔（+6），打坐清心可化去心魔（-4，道侣双修翻倍）
         val demonDelta = when {
-            action == ActionResolver.Kind.MEDITATE -> -4
+            action == ActionResolver.Kind.MEDITATE -> -4 * compMult
             action == ActionResolver.Kind.RETREAT && (next.pathToken == "demon" || next.pathToken == "evil") -> 6
             else -> 0
         }
@@ -111,6 +112,15 @@ object Timeline {
         val (afterNemesis, nemEntry) = syncNemesis(next)
         next = afterNemesis
         if (nemEntry != null) lines += nemEntry
+        next = SectBounty.sync(next)
+        val (afterCrisis, crisisEntry) = WorldCrisis.sync(next)
+        next = afterCrisis
+        if (crisisEntry != null) lines += crisisEntry
+        if (action == ActionResolver.Kind.MEDITATE || action == ActionResolver.Kind.RETREAT) {
+            val (spState, spNote) = ArtifactSpirit.growOnCultivate(next, outcome.daysSpent)
+            next = spState
+            if (spNote != null) lines += entry(next, spNote, ChronicleEntry.KIND_CULTIVATE)
+        }
 
         // 坐化判定
         if (Lifespan.isDead(next.elapsedDays, next.tier, next.bonusLifespanDays)) {
@@ -136,12 +146,23 @@ object Timeline {
         val lines = mutableListOf<ChronicleEntry>()
 
         if (result.success) {
+            val build = BuildSynergy.evaluate(state)
+            val tide = CelestialTide.currentOf(state)
+            val retainedQi = if (build.has3(BuildSynergy.Archetype.ASTRAL_VEIN) || tide == CelestialTide.Tide.THUNDER_SEASON) {
+                (RealmCatalog.breakthroughCost(result.newTier) * 0.15).toInt()
+            } else {
+                0
+            }
             next = next.copy(
                 tier = result.newTier,
                 sublevel = 0,
-                qi = 0,
+                qi = retainedQi,
                 breakthroughPity = 0.0,
             )
+            if (tide == CelestialTide.Tide.THUNDER_SEASON) {
+                next = next.withItemDelta("canjuan", 2)
+                lines += entry(next, "秋末劫季渡劫功成，天地馈赠残卷×2 与稳固道基底蕴！", ChronicleEntry.KIND_BREAKTHROUGH)
+            }
             lines += entry(next, result.narrative, ChronicleEntry.KIND_BREAKTHROUGH)
             lines += entry(
                 next,
@@ -160,7 +181,8 @@ object Timeline {
                 )
             }
         } else if (result.costPaid > 0) {
-            val lossRatio = if (state.tier >= 1) 0.30 else 0.25
+            val baseRatio = if (state.tier >= 1) 0.30 else 0.25
+            val lossRatio = if (state.mentorNpcId.isNotEmpty()) baseRatio * 0.5 else baseRatio
             val qiPenalty = (result.costPaid * lossRatio).toInt().coerceAtLeast(1)
             val nextPity = (next.breakthroughPity + 0.05).coerceAtMost(0.25)
             val savedByAvatar = result.death && next.hasAvatar

@@ -36,6 +36,7 @@ class SettingsView(
     var onSaved: ((XianAi.Config) -> Unit)? = null
     var onOpenProviders: (() -> Unit)? = null
     var onBack: (() -> Unit)? = null
+    var onUiPrefsChanged: ((Float, Boolean) -> Unit)? = null
 
     private val density = resources.displayMetrics.density
     private val bgPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
@@ -48,7 +49,10 @@ class SettingsView(
     private var selectedLength: String = WritingStyles.lengthById(initial.narrativeLength).id
     private var selectedStyle: String = WritingStyles.byId(initial.writingStyle).id
     private var enableCacheControl: Boolean = initial.enableCacheControl
+    private var selectedFontScale: Float = text.fontScale
+    private var audioMuted: Boolean = com.donghan.wanjie.AiPrefs.loadMuted(context)
     private var keyVisible: Boolean = false
+    private val fontScalePresets = listOf("标准 1.0x" to 1.0f, "偏大 1.12x" to 1.12f, "大字 1.25x" to 1.25f)
 
     private var safeTop = 0f
     private var safeBottom = 0f
@@ -95,6 +99,9 @@ class SettingsView(
         val styleLabelY: Float,
         val styleChips: List<Pair<WritingStyles.Style, RectF>>,
         val styleDescY: Float,
+        val uiPrefsLabelY: Float,
+        val fontChips: List<Pair<Pair<String, Float>, RectF>>,
+        val muteChip: RectF,
         val cacheChip: RectF,
         val cacheStatsY: Float,
         val backBtn: RectF,
@@ -240,6 +247,23 @@ class SettingsView(
                     invalidate()
                     return true
                 }
+            }
+            for ((fp, r) in m.fontChips) {
+                if (r.contains(x, y)) {
+                    selectedFontScale = fp.second
+                    text.fontScale = selectedFontScale
+                    onUiPrefsChanged?.invoke(selectedFontScale, audioMuted)
+                    metrics = null
+                    requestLayout()
+                    invalidate()
+                    return true
+                }
+            }
+            if (m.muteChip.contains(x, y)) {
+                audioMuted = !audioMuted
+                onUiPrefsChanged?.invoke(selectedFontScale, audioMuted)
+                invalidate()
+                return true
             }
             if (m.cacheChip.contains(x, y)) {
                 enableCacheControl = !enableCacheControl
@@ -408,6 +432,25 @@ class SettingsView(
         val styleDescLines = PortraitLayout.wrapLines(styleDescText, availW) { text.visibleWidth(styleDescP, it) }
         y = styleDescY + styleDescLines.size * 18f * density + 12f * density
 
+        // 界面字号缩放与音效静音开关
+        val uiPrefsLabelY = y + labelP.textSize
+        y = uiPrefsLabelY + 8f * density
+        cx = pad
+        cy = y
+        val fontChips = mutableListOf<Pair<Pair<String, Float>, RectF>>()
+        for (fp in fontScalePresets) {
+            val cw = text.visibleWidth(chipP, fp.first) + 20f * density
+            if (cx + cw > W - pad && cx > pad) {
+                cx = pad
+                cy += chipH + 6f * density
+            }
+            fontChips += fp to RectF(cx, cy, cx + cw, cy + chipH)
+            cx += cw + chipGap
+        }
+        y = cy + chipH + 8f * density
+        val muteChip = RectF(pad, y, pad + availW, y + 32f * density)
+        y = muteChip.bottom + 12f * density
+
         // 上下文缓存开关与命中率诊断
         val cacheChip = RectF(pad, y, pad + availW, y + 32f * density)
         val cacheStatsY = cacheChip.bottom + 18f * density
@@ -455,6 +498,9 @@ class SettingsView(
             styleLabelY = styleLabelY,
             styleChips = styleChips,
             styleDescY = styleDescY,
+            uiPrefsLabelY = uiPrefsLabelY,
+            fontChips = fontChips,
+            muteChip = muteChip,
             cacheChip = cacheChip,
             cacheStatsY = cacheStatsY,
             backBtn = backBtn,
@@ -627,6 +673,13 @@ class SettingsView(
             canvas.drawText(l, m.pad, sdy, sdP)
             sdy += 18f * density
         }
+
+        // 界面字号档位 + 声效静音开关
+        canvas.drawText("界面字号与玉磬声效", m.pad, m.uiPrefsLabelY, labelP)
+        for ((fp, cr) in m.fontChips) {
+            drawChip(canvas, cr, fp.first, Math.abs(selectedFontScale - fp.second) < 0.03f)
+        }
+        drawChip(canvas, m.muteChip, if (audioMuted) "玉磬声效：已静音" else "✦ 玉磬声效：已开启（含触感震动）", !audioMuted)
 
         // 上下文缓存标记开关 + 上次推演命中率诊断条
         val cacheLabel = if (enableCacheControl) {

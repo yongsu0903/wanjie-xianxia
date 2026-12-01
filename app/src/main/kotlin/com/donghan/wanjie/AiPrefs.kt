@@ -18,6 +18,26 @@ object AiPrefs {
     private const val K_LEN = "narrativeLength"
     private const val K_STYLE = "writingStyle"
     private const val K_CACHE_CTRL = "enableCacheControl"
+    private const val K_FONT_SCALE = "uiFontScale"
+    private const val K_MUTED = "uiAudioMuted"
+
+    fun loadFontScale(ctx: Context): Float =
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getFloat(K_FONT_SCALE, 1.0f).coerceIn(0.95f, 1.30f)
+
+    fun saveFontScale(ctx: Context, scale: Float) {
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+            .putFloat(K_FONT_SCALE, scale.coerceIn(0.95f, 1.30f))
+            .apply()
+    }
+
+    fun loadMuted(ctx: Context): Boolean =
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(K_MUTED, false)
+
+    fun saveMuted(ctx: Context, muted: Boolean) {
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+            .putBoolean(K_MUTED, muted)
+            .apply()
+    }
 
     fun load(ctx: Context): XianAi.Config {
         val sp = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)

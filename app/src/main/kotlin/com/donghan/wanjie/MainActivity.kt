@@ -29,6 +29,9 @@ import com.donghan.wanjie.ui.TutorialView
 import com.donghan.wanjie.ui.TurnReportView
 import com.donghan.wanjie.ui.XianArt
 import com.donghan.wanjie.ui.XianProbe
+import com.donghan.wanjie.engine.MetaArchive
+import com.donghan.wanjie.engine.MetaStore
+import com.donghan.wanjie.ui.XianAudio
 import com.donghan.wanjie.ui.XianText
 import java.io.File
 /**
@@ -50,6 +53,9 @@ class MainActivity : Activity() {
     private lateinit var art: XianArt
     private var loreSections: List<Lore.Section> = emptyList()
     private lateinit var saves: SaveStore
+    private lateinit var metaStore: MetaStore
+    private lateinit var xianAudio: XianAudio
+    private var metaArchive: MetaArchive.Archive = MetaArchive.Archive()
     private lateinit var container: FrameLayout
 
     private var portrait: PortraitView? = null
@@ -72,7 +78,12 @@ class MainActivity : Activity() {
         }
         hideSystemBars()
 
-        xianText = XianText(assets, resources)
+        xianText = XianText(assets, resources).apply {
+            fontScale = AiPrefs.loadFontScale(this@MainActivity)
+        }
+        xianAudio = XianAudio(this).apply {
+            muted = AiPrefs.loadMuted(this@MainActivity)
+        }
         art = XianArt(assets)
         // 世界观 26 万字：启动时解析一次，之后按需检索
         loreSections = try {
@@ -80,7 +91,10 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             emptyList()
         }
-        saves = SaveStore(File(filesDir, "saves"))
+        val saveDir = File(filesDir, "saves")
+        saves = SaveStore(saveDir)
+        metaStore = MetaStore(saveDir)
+        metaArchive = metaStore.load()
 
         container = FrameLayout(this)
         setContentView(container)
@@ -141,11 +155,11 @@ class MainActivity : Activity() {
 
     private fun showCreation(legacy: com.donghan.wanjie.engine.ReincarnationLegacy? = null) {
         val creation = CreationView(this, xianText, art, legacy = legacy)
-        creation.onFinished = { st ->
+        creation.onFinished = { rawSt ->
+            val st = MetaArchive.applyUnlockedFates(rawSt, metaArchive)
             state = st
             saves.autosave(st)
-            // 创角结束先进序章，再进主界面 —— 否则玩家手里只有一个
-            // 「练气一层」和一句身份，不知道这个世界是什么规矩
+            recordMeta(st)
             showPrologue(st)
         }
         container.removeAllViews()
@@ -173,6 +187,8 @@ class MainActivity : Activity() {
         }
         portrait = pv
         pv.aiConfigured = AiPrefs.load(this).ready
+        pv.audio = xianAudio
+        pv.metaArchive = metaArchive
         pv.state = initial
 
         container.removeAllViews()
@@ -198,6 +214,13 @@ class MainActivity : Activity() {
         val view = SettingsView(this, xianText, art, startCfg)
         settingsView = view
         view.onOpenProviders = { showProviderPicker(view.currentConfig()) }
+        view.onUiPrefsChanged = { scale, muted ->
+            AiPrefs.saveFontScale(this, scale)
+            AiPrefs.saveMuted(this, muted)
+            xianText.fontScale = scale
+            xianAudio.muted = muted
+            if (!muted) xianAudio.play(XianAudio.Cue.JADE_TAP)
+        }
         view.onSaved = { cfg ->
             AiPrefs.save(this, cfg)
             settingsView = null
@@ -365,12 +388,21 @@ class MainActivity : Activity() {
                 state = result.state
                 portrait?.state = result.state
                 saves.autosave(result.state)
+                recordMeta(result.state, result.state.secretRealmsCleared > cur.secretRealmsCleared)
+                val cue = when {
+                    result.state.tier > cur.tier -> XianAudio.Cue.BREAKTHROUGH_BELL
+                    id.startsWith("alchemy:") -> XianAudio.Cue.ALCHEMY_FIRE
+                    id.startsWith("artifact:") || id.startsWith("spirit:") || id.startsWith("nemesis:") -> XianAudio.Cue.SWORD_CHIME
+                    id.startsWith("auction:") || id.startsWith("crisis:") -> XianAudio.Cue.SEAL_STAMP
+                    else -> XianAudio.Cue.JADE_TAP
+                }
+                xianAudio.play(cue)
                 if (result.state.tier > cur.tier) {
                     val strikes = if (cur.tier >= 1) (cur.tier + 1).coerceIn(2, 5) else 0
                     showBreakthrough(result.state.tier, strikes)
                 }
             }
-            is PanelActions.Result.Rejected -> Unit
+            is PanelActions.Result.Rejected -> xianAudio.play(XianAudio.Cue.WARN_GONG)
         }
         portrait?.showToast(result)
     }
@@ -633,7 +665,14 @@ class MainActivity : Activity() {
     }
 
     /** 突破过场：盖在主界面上，播完自己消失。 */
+    private fun recordMeta(st: RunState, clearedRealm: Boolean = false) {
+        metaArchive = MetaArchive.record(metaArchive, st, secretRealmCleared = clearedRealm || st.secretRealmsCleared > 0)
+        metaStore.save(metaArchive)
+        portrait?.metaArchive = metaArchive
+    }
+
     private fun showBreakthrough(newTier: Int, tribulationStrikes: Int = 0) {
+        xianAudio.play(if (tribulationStrikes > 0) XianAudio.Cue.THUNDER else XianAudio.Cue.BREAKTHROUGH_BELL)
         val view = BreakthroughView(this, xianText, art, newTier, tribulationStrikes)
         view.onFinished = {
             view.onFinished = null
@@ -653,7 +692,15 @@ class MainActivity : Activity() {
         super.onPause()
         // 退出前再存一次。创角还没走完时 state 为 null，不存 ——
         // 半成品角色不该覆盖已有存档。
-        state?.let { saves.autosave(it) }
+        state?.let {
+            saves.autosave(it)
+            recordMeta(it)
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        xianAudio.release()
     }
 
     private fun hideSystemBars() {

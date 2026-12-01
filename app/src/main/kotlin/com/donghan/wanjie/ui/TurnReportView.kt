@@ -135,6 +135,7 @@ class TurnReportView(
         aiReason = reason
         reveal = 0f
         revealNanos = 0L
+        scrollY = 0f
         invalidate()
     }
 

@@ -463,14 +463,14 @@ object ContentCatalog {
     }
 
     /** 坊市买入价：商路越通达（如洛水 1.5）越便宜，闭塞处（如玄冰原 0.7）越贵。 */
-    fun buyPrice(id: String, region: Region): Int {
-        val factor = (1.28 - region.trade * 0.24).coerceIn(0.88, 1.25)
+    fun buyPrice(id: String, region: Region, tide: CelestialTide.Tide? = null): Int {
+        val factor = (1.28 - region.trade * 0.24).coerceIn(0.88, 1.25) * (tide?.tradeMult ?: 1.0)
         return Math.round(itemBasePrice(id) * factor).toInt().coerceAtLeast(5)
     }
 
-    /** 坊市卖出价：商路越通达回收价越高。 */
-    fun sellPrice(id: String, region: Region): Int {
-        val factor = (0.48 + region.trade * 0.18).coerceIn(0.55, 0.80)
+    /** 坊市卖出价：商路越通达回收价越高，并随十年天象灵潮浮动。 */
+    fun sellPrice(id: String, region: Region, tide: CelestialTide.Tide? = null): Int {
+        val factor = (0.48 + region.trade * 0.18).coerceIn(0.55, 0.80) * (tide?.tradeMult ?: 1.0)
         return Math.round(itemBasePrice(id) * factor).toInt().coerceAtLeast(3)
     }
 

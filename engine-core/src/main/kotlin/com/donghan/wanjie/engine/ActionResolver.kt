@@ -106,7 +106,26 @@ object ActionResolver {
             artifactCultivationMultiplier(state) *
             toxicityMultiplier(state) *
             injuryMultiplier(state) *
-            demonPathMultiplier(state)
+            demonPathMultiplier(state) *
+            CelestialTide.currentOf(state).qiMult *
+            companionCultivationMultiplier(state) *
+            buildCultivationMultiplier(state)
+    }
+
+    /** 道侣双修共鸣（结道侣后修得 +12%）。 */
+    fun companionCultivationMultiplier(state: RunState): Double =
+        if (state.companionNpcId.isNotEmpty()) 1.12 else 1.0
+
+    /** 流派词条 Build 对修炼效率的额外加成。 */
+    fun buildCultivationMultiplier(state: RunState): Double {
+        val build = BuildSynergy.evaluate(state)
+        var m = 1.0
+        if (build.has2(BuildSynergy.Archetype.BLOOD_DEMON)) m *= 1.15
+        if (build.has2(BuildSynergy.Archetype.TOXIC_ALCHEMY) && state.pillToxicity in 40..79) {
+            // 抵消 0.85 郁结惩罚并反增 +10%
+            m *= (1.10 / 0.85)
+        }
+        return m
     }
 
     /** 魔道/邪修「抄近路」修得加成（×1.18），代价是闭关滋生心魔、渡劫更险。 */
@@ -253,7 +272,8 @@ object ActionResolver {
             Kind.MEDITATE -> {
                 val days = 1
                 val base = 3.0
-                val epiphany = rng.nextInt(100) < 12
+                val epiphRate = if (BuildSynergy.evaluate(state).has2(BuildSynergy.Archetype.ASTRAL_VEIN)) 24 else 12
+                val epiphany = rng.nextInt(100) < epiphRate
                 val gain = (base * cultivationEfficiency(state) * if (epiphany) 2.0 else 1.0).toInt().coerceAtLeast(1)
                 val story = if (epiphany) {
                     "你在蒲团上静坐至五更，灵台忽明，真气自成一周天（小有顿悟）。"
@@ -386,14 +406,22 @@ object ActionResolver {
         val profile = combatProfile(state)
         val toxPenalty = if (state.pillToxicity >= 80) 0.10 else 0.0
         val demonPenalty = if (state.innerDemon >= 60) 0.08 else 0.0
+        val tideDelta = CelestialTide.currentOf(state).tribulationDelta
+        val mentorBonus = if (state.mentorNpcId.isNotEmpty()) 0.05 else 0.0
+        val spiritBt = state.natalArtifact()?.spirit?.breakthroughBonus ?: 0.0
+        val ironBonus = if (BuildSynergy.evaluate(state).has2(BuildSynergy.Archetype.IRON_BODY)) 0.04 else 0.0
         val totalRate = (
             RealmCatalog.baseSuccessRate(fromTier) +
                 state.breakthroughBoost +
                 state.breakthroughPity +
+                mentorBonus +
+                spiritBt +
+                ironBonus +
+                tideDelta +
                 profile.hurtReducePct * 0.002 -
                 toxPenalty -
                 demonPenalty
-            ).coerceIn(0.22, 0.97)
+            ).coerceIn(0.20, 0.97)
         val perStrike = Math.pow(totalRate, 1.0 / strikes)
 
         var survived = 0
