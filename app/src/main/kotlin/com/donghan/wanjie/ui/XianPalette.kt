@@ -32,6 +32,11 @@ object XianPalette {
     val accentHi: Int by lazy { XianTokens.accentHi.argb() }
     val accentDim: Int by lazy { XianTokens.accentDim.argb() }
 
+    /** 星宿玄紫（星盘、阵纹、玄曜主题辉光）。 */
+    val astral: Int by lazy { XianTokens.astral.argb() }
+    val astralHi: Int by lazy { XianTokens.astralHi.argb() }
+    val astralDim: Int by lazy { XianTokens.astralDim.argb() }
+
     val eGold: Int by lazy { XianTokens.eGold.argb() }
     val eWood: Int by lazy { XianTokens.eWood.argb() }
     val eWater: Int by lazy { XianTokens.eWater.argb() }

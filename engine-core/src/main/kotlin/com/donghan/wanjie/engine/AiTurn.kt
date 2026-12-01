@@ -1,14 +1,13 @@
 package com.donghan.wanjie.engine
 
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
 
 /**
  * AI 裁决的一回合。
@@ -107,15 +106,26 @@ object AiTurn {
      * 失败返回 null —— 调用方回退到模板叙述，不要拿半截 JSON 去落账。
      */
     fun parse(raw: String): Result? {
-        val obj: JsonObject = try {
-            val trimmed = raw.trim().removePrefix("```json").removePrefix("```")
-                .removeSuffix("```").trim()
-            val start = trimmed.indexOf('{')
-            val end = trimmed.lastIndexOf('}')
-            val body = if (start >= 0 && end > start) trimmed.substring(start, end + 1) else trimmed
+        val trimmed = raw.trim().removePrefix("```json").removePrefix("```")
+            .removeSuffix("```").trim()
+        val start = trimmed.indexOf('{')
+        val end = trimmed.lastIndexOf('}')
+        val body = when {
+            start >= 0 && end > start -> trimmed.substring(start, end + 1)
+            start >= 0 -> trimmed.substring(start)
+            else -> trimmed
+        }
+        val obj: JsonObject = runCatching {
             json.parseToJsonElement(body).jsonObject
-        } catch (e: Exception) {
-            return null
+        }.getOrNull() ?: runCatching {
+            json.parseToJsonElement(repairJson(body)).jsonObject
+        }.getOrNull() ?: run {
+            val recovered = extractNarrativeFallback(body) ?: return null
+            return Result(
+                narrative = recovered,
+                changes = Changes(),
+                verdict = Verdict(ok = true, rejected = false, reason = "recovered_partial_json"),
+            )
         }
 
         val narrative = obj["narrative"]?.jsonPrimitive?.contentOrNull?.trim()
@@ -278,11 +288,17 @@ object AiTurn {
             }
         }
 
-        // 宗门月例：面板上写着「月例 N 灵石」，不发就是谎话
+        val extraHistory = mutableListOf<ChronicleEntry>()
+
+        // 宗门月例与丹毒自然代谢：随自由输入经过的天数同步结算
         val gainedDays = next.elapsedDays - state.elapsedDays
         val stipend = PanelActions.stipend(next, gainedDays)
         if (stipend > 0) {
             next = next.copy(spiritStones = next.spiritStones + stipend)
+        }
+        if (gainedDays >= 5 && next.pillToxicity > 0) {
+            val naturalDetox = (gainedDays / 5).coerceAtMost(20)
+            next = next.withToxicityDelta(-naturalDetox)
         }
 
         // 战斗：引擎裁定「fought」胜负并按境界差与法宝算代价
@@ -295,10 +311,35 @@ object AiTurn {
             note = c.summary
         }
 
+        // 突破意向：统一交由 Timeline.applyBreakthrough 裁定（不倒扣 elapsedDays，失败扣修为并积心得）
+        if (changes.breakthrough && !next.dead && next.qi >= next.breakthroughCost && next.tier < RealmCatalog.maxTier) {
+            val (afterBt, _, btLines) = Timeline.applyBreakthrough(next)
+            next = afterBt
+            extraHistory += btLines
+        }
+
+        // 天下周期大事件与动态宿敌同步（与 Timeline 保持同一口径）
+        val (afterEvent, evEntry) = Timeline.syncWorldEvent(next)
+        next = afterEvent
+        if (evEntry != null) extraHistory += evEntry
+
+        val (afterNemesis, nemEntry) = Timeline.syncNemesis(next)
+        next = afterNemesis
+        if (nemEntry != null) extraHistory += nemEntry
+
         // 死亡只认引擎判定：模型说死，但寿元还活着，不算。
         // 反过来寿元归零，模型没说死，也算。
-        if (Lifespan.isDead(next.elapsedDays, next.tier)) {
+        if (Lifespan.isDead(next.elapsedDays, next.tier, next.bonusLifespanDays)) {
             next = next.copy(dead = true)
+            extraHistory += Timeline.entry(
+                next,
+                "寿元耗尽，你于途次坐化。享年 ${next.ageYears} 岁。",
+                ChronicleEntry.KIND_DEATH,
+            )
+        }
+
+        if (extraHistory.isNotEmpty()) {
+            next = next.copy(history = (next.history + extraHistory).takeLast(Timeline.HISTORY_LIMIT))
         }
         return next to note
     }
@@ -400,6 +441,79 @@ object AiTurn {
         else -> "结交"
     }
 
+    /**
+     * 纯 Kotlin 轻量 JSON 修复：
+     * 1) 把字符串字面量内的未转义换行/制表符转义；
+     * 2) 若响应被 max_tokens 截断，补齐未闭合的引号与花/方括号。
+     */
+    internal fun repairJson(src: String): String {
+        val sb = StringBuilder(src.length + 16)
+        var inStr = false
+        var esc = false
+        val stack = ArrayDeque<Char>()
+        for (ch in src) {
+            if (inStr) {
+                if (esc) {
+                    sb.append(ch)
+                    esc = false
+                } else when (ch) {
+                    '\\' -> {
+                        sb.append(ch)
+                        esc = true
+                    }
+                    '"' -> {
+                        sb.append(ch)
+                        inStr = false
+                    }
+                    '\n' -> sb.append("\\n")
+                    '\r' -> sb.append("\\r")
+                    '\t' -> sb.append("\\t")
+                    else -> sb.append(ch)
+                }
+            } else {
+                when (ch) {
+                    '"' -> {
+                        inStr = true
+                        sb.append(ch)
+                    }
+                    '{' -> {
+                        stack.addLast('}')
+                        sb.append(ch)
+                    }
+                    '[' -> {
+                        stack.addLast(']')
+                        sb.append(ch)
+                    }
+                    '}', ']' -> {
+                        if (stack.isNotEmpty() && stack.last() == ch) stack.removeLast()
+                        sb.append(ch)
+                    }
+                    else -> sb.append(ch)
+                }
+            }
+        }
+        if (inStr) sb.append('"')
+        while (sb.isNotEmpty() && (sb.last().isWhitespace() || sb.last() == ',')) {
+            sb.setLength(sb.length - 1)
+        }
+        while (stack.isNotEmpty()) {
+            sb.append(stack.removeLast())
+        }
+        return sb.toString()
+    }
+
+    /** 最坏情况兜底：即使尾部 JSON 严重截断，只要能抽出 narrative 文本也不让本回合白等。 */
+    private fun extractNarrativeFallback(src: String): String? {
+        val m = Regex(""""(?:narrative|narration)"\s*:\s*"((?:\\.|[^"\\])+)""").find(src) ?: return null
+        val raw = m.groupValues[1]
+        val unescaped = raw
+            .replace("\\n", "\n")
+            .replace("\\\"", "\"")
+            .replace("\\\\", "\\")
+            .trim()
+        return unescaped.takeIf { it.length >= 12 }
+    }
+
     // ── 读 JSON 的小工具 ─────────────────────────────────────────
 
     private fun JsonObject.intOr(key: String): Int =
@@ -420,14 +534,15 @@ object AiTurn {
     /**
      * 静态规则（世界观 + 写法 + JSON 契约）。
      *
-     * 这段每次请求都一样，服务商的 prompt 缓存能直接命中，长一点不亏。
-     * 真正决定「有没有仙味」的就是这里 —— 引擎只给数值，气氛全靠它。
+     * 白名单直接由 [ContentCatalog] 动态拼装，保证单一事实源、扩写条目不漏同步。
      */
     fun systemPrompt(
         narrativeLength: String = WritingStyles.DEFAULT_LENGTH_ID,
         writingStyle: String = WritingStyles.DEFAULT_ID,
     ): String {
         val styleBlock = WritingStyles.blockLines(writingStyle, narrativeLength).joinToString("\n")
+        val itemIds = ContentCatalog.ITEMS.joinToString(" / ") { it.id }
+        val npcIds = ContentCatalog.NPCS.joinToString(" / ") { it.id }
         return """
 你是《万界模拟器·修仙》的裁定者与叙事者。玩家每回合写一句话想做点什么，
 你既要判断这件事会造成什么后果，也要把它写成一段有声有色的修仙故事。
@@ -460,7 +575,8 @@ $styleBlock
 - 玩家想跳过过程直接变强，拒绝。修行没有捷径，只有代价。
 - **不要给修为**：修炼（打坐/闭关/吐纳）由系统结算，你只负责探索、战斗与遭遇。
   玩家要求打坐闭关时，写他在做的场景，state_changes 全部留 0。
-- **战斗胜负由引擎定**：若发生交手，写交锋过程并在 combat.outcome 填 "fought"（由引擎按境界与法宝定输赢），若单纯逃遁填 "flee"。
+- **战斗胜负由引擎定（防文账割裂）**：若发生交手，在 combat.outcome 填 "fought"（由引擎按境界差、功法与法宝定输赢），若单纯逃遁填 "flee"。
+  填 "fought" 时，**正文与 phases 须写到杀招相撞、气机骤崩的悬念一刻即止，不得提前写死对手或自封完胜**，最终输赢与代价由下方战报揭晓；请参考【战力尺度】把握交锋压迫感。
 
 ════ 输出格式 ════
 只输出一个 JSON 对象，不要别的话、不要代码块围栏：
@@ -486,7 +602,7 @@ $styleBlock
       "enemy_realm": 0,
       "outcome": "none",
       "tactics": "战法（没打不写）",
-      "phases": [ { "name": "试探|交锋|决胜", "text": "交手经过（两三句）" } ]
+      "phases": [ { "name": "试探|交锋|决胜一瞬", "text": "交手经过（两三句，fought 时停在胜负分晓前的骤撞）" } ]
     }
   },
   "audit": { "verdict": "ok", "reason": "" }
@@ -497,11 +613,11 @@ $styleBlock
 - choices：给出 3 条此刻合理可行的行动短语（每条 8~20 字），供玩家点选或自行输入。
 - spirit_stones：灵石增减。得宝给 10–80，被抢可负，但不要超过 ±200。
 - days：本回合过去多少天。探索 3–30，远行 30–60，战斗 1–3。
-- items：键只能用 lingcao / xuantie / shougu / canjuan / juqi_dan / huichun_dan / peiyuan_dan / pozhang_dan / xuming_dan。
+- items：键只能用 $itemIds。
   数量 1–2。**只有剧情里真的拿到了才给**，别顺手送。
-- affinity：键只能用 liulao / yunqingzi / zhaozhanggui / suhongyi / bingpo / haiweng。每次 ±3–8。
+- affinity：键只能用 $npcIds。每次 ±3–8。
 - encounter：只写本回合确实打过照面或互动的人物。
-- breakthrough：**只有玩家修为已满且剧情上确实冲关**才 true。失败也写出来，但仍是 false。
+- breakthrough：**只有玩家修为已满且剧情上确实冲关**才 true。成败与雷劫仍由引擎裁定。
 - death：只在寿元耗尽时 true。
 - audit.verdict：写不出合理后果时置 "rejected"，此时所有数值必须为 0。
 """.trimIndent()
@@ -514,15 +630,27 @@ $styleBlock
         lore: String = "",
         writingStyle: String = WritingStyles.DEFAULT_ID,
     ): String = buildString {
-        val mem = NarrativeMemory.promptSection(state.memory)
-        if (mem.isNotEmpty()) {
-            appendLine(mem)
-            appendLine()
-        }
+        // ── 缓存稳定前缀：整局不变的角色底档 + 只追加的阶段纪要与旧事摘要 ──
         appendLine("【角色】${state.name}，${state.origin?.label ?: "来历不明"}，" +
             "${state.path?.label ?: "散修"}，${CharacterGen.GRADE_NAMES.getOrElse(state.rootGrade) { "凡体" }}" +
             "${state.rootAttribute}")
+        if (state.legacyNote.isNotBlank()) {
+            appendLine("【前世宿缘】${state.legacyNote}")
+        }
+        val stableMem = NarrativeMemory.stablePrefixSection(state.memory)
+        if (stableMem.isNotEmpty()) {
+            appendLine()
+            appendLine(stableMem)
+        }
+        // ── 以下为每回合易变区（紧贴尾部，不打断前半段 KV Cache）──
+        val recentMem = NarrativeMemory.volatileRecentSection(state.memory)
+        if (recentMem.isNotEmpty()) {
+            appendLine()
+            appendLine(recentMem)
+        }
+        appendLine()
         appendLine("【境界】${state.realmName}（修为 ${state.qi}/${state.breakthroughCost}）")
+        appendLine("【战力尺度】${Combat.powerAnchor(state)}")
         appendLine("【所在】${state.region.name}：${state.region.desc}")
         val placeSec = Places.promptSection(
             state.places, state.currentPlace, state.locationId, state.region.name,
@@ -546,20 +674,25 @@ $styleBlock
                 appendLine("【佩带法宝】${pat.name}（${eq.runes}纹${if (eq.natal) "·本命" else ""}${if (eq.flawed) "·半截纹" else ""}）")
             }
         }
-        if (state.injured || state.pillToxicity >= 40) {
+        if (state.injured || state.pillToxicity >= 40 || state.innerDemon >= 30 || state.hasAvatar) {
             val flags = buildList {
                 if (state.injured) add("内腑带伤")
                 if (state.pillToxicity >= 80) add("丹毒攻心")
                 else if (state.pillToxicity >= 40) add("丹毒郁结")
+                if (state.innerDemon >= 60) add("心魔蚀心")
+                else if (state.innerDemon >= 30) add("心魔蠢动")
+                if (state.hasAvatar) add("身外化身在外")
             }
             appendLine("【体况】${flags.joinToString("、")}")
         }
-        if (state.legacyNote.isNotBlank()) {
-            appendLine("【前世宿缘】${state.legacyNote}")
+        state.nemesis?.let { nem ->
+            val status = if (nem.dead) "已陨落于你手" else "${RealmCatalog.nameOf(nem.tier)}，恩怨 ${nem.rivalry}"
+            appendLine("【道途宿敌】${nem.name}（${nem.title}，$status）")
         }
         ContentCatalog.worldEventOf(state.activeWorldEvent)?.let { ev ->
             if (!state.worldEventDone) {
-                appendLine("【九州大事】${ev.name}正在${ContentCatalog.regionOf(ev.regionId).name}进行中。")
+                val roundHint = if (ev.id == "sect_tournament") "（当前第 ${state.tournamentRound + 1}/3 轮）" else ""
+                appendLine("【九州大事】${ev.name}正在${ContentCatalog.regionOf(ev.regionId).name}进行中$roundHint。")
             }
         }
         if (state.relations.isNotEmpty()) {

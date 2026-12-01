@@ -124,6 +124,12 @@ data class RunState(
     /** 破障丹等赋予的下一次突破成功率加成（冲关一次后清零）。 */
     val breakthroughBoost: Double = 0.0,
 
+    /** 破境心得保底：每次冲关失败 +0.05（上限 0.25），突破成功清零。 */
+    val breakthroughPity: Double = 0.0,
+
+    /** 续命丹等额外延寿天数（独立计入寿元上限，不再倒扣 elapsedDays 导致历法倒流）。 */
+    val bonusLifespanDays: Int = 0,
+
     /** 已在宗门兑换过的一次性秘传/物品 id。 */
     val sectClaimed: List<String> = emptyList(),
 
@@ -138,6 +144,27 @@ data class RunState(
 
     /** 本期天下大事件是否已参与过。 */
     val worldEventDone: Boolean = false,
+
+    /** 本期九州宗门大比当前轮次（0=未战/外门筛，1=内门抽签，2=上阶魁首战，3=已完赛）。 */
+    val tournamentRound: Int = 0,
+
+    /** 本期九州宗门大比累计胜场。 */
+    val tournamentWins: Int = 0,
+
+    /** 动态宿敌（道途相冲、随年份共长；旧存档缺省为 null）。 */
+    val nemesis: Nemesis? = null,
+
+    /** 经脉魔念/心魔（0–100；魔道/阴煞进境快但心魔易滋，≥60 影响渡劫与正道入门）。 */
+    val innerDemon: Int = 0,
+
+    /** 叛出过的宗门 id（不可重投）。 */
+    val exiledSects: List<String> = emptyList(),
+
+    /** 炼虚以上凝练的「身外化身」（挂机采药 + 替主挡一次死劫/战死）。 */
+    val hasAvatar: Boolean = false,
+
+    /** 仙人期终局抉择（""=未终局，"ascend"=飞升上界，"anchor"=留世镇脉，"gate"=叩万界之门）。 */
+    val ending: String = "",
 
     /** 轮回转世次数（0=第一世）。 */
     val pastLives: Int = 0,
@@ -181,14 +208,12 @@ data class RunState(
 
     val ageYears: Int get() = Lifespan.ageYears(elapsedDays, Lifespan.DEFAULT_START_AGE)
 
-    /** 寿元上限（天）。境界决定。 */
-    val lifespanCapDays: Int get() = Lifespan.capDaysFor(tier)
+    /** 寿元上限（天）。境界上限 + 续命丹等额外延寿。 */
+    val lifespanCapDays: Int get() = Lifespan.capDaysFor(tier) + bonusLifespanDays
 
     /** 剩余寿元（天），可为负。 */
-    // 复用 Lifespan 的算法，不在这里重写一遍 ——
-    // 同一个量有两处实现，迟早会出现「界面显示 110 年、判定按 94 年算」这类分歧。
     val lifespanLeftDays: Int
-        get() = Lifespan.remainingDays(elapsedDays, tier)
+        get() = Lifespan.remainingDays(elapsedDays, tier, bonusLifespanDays)
 
     /** 剩余寿元占上限的比例（0–1），供寿元条直接使用。 */
     val lifespanRatio: Float
@@ -287,9 +312,19 @@ data class RunState(
     fun withToxicityDelta(delta: Int): RunState =
         copy(pillToxicity = (pillToxicity + delta).coerceIn(0, 100))
 
+    /** 增减心魔值，夹在 0..100。 */
+    fun withInnerDemonDelta(delta: Int): RunState =
+        copy(innerDemon = (innerDemon + delta).coerceIn(0, 100))
+
     /** 掌握一张丹方；已掌握则原样返回。 */
     fun withRecipe(id: String): RunState =
         if (id in recipes) this else copy(recipes = recipes + id)
+
+    /** 按当前修为进度单调同步小层（一层 → 二层 → 三层），不因扣修为倒退小层。 */
+    fun withSyncedSublevel(): RunState {
+        val target = maxOf(sublevel, RealmCatalog.sublevelForProgress(qi, tier))
+        return if (target == sublevel) this else copy(sublevel = target)
+    }
 
     /** 生成不重复的法宝实例 uid。 */
     fun nextArtifactUid(catalogId: String): String {
@@ -308,6 +343,25 @@ data class ArtifactInstance(
     val runes: Int = 1,
     val flawed: Boolean = false,
     val natal: Boolean = false,
+)
+
+/**
+ * 动态宿敌（契合 world/28_宿敌.md：道途相冲、同源相斥、随年份共长）。
+ */
+@Serializable
+data class Nemesis(
+    val name: String,
+    val title: String,
+    val pathToken: String,
+    val sectId: String = "",
+    val tier: Int = 0,
+    /** 恩怨值（0..100），达到 60 可发起生死道争。 */
+    val rivalry: Int = 30,
+    val encounters: Int = 0,
+    val playerWins: Int = 0,
+    val nemesisWins: Int = 0,
+    val dead: Boolean = false,
+    val originNote: String = "",
 )
 
 /** 坐化后带入下一世的一点宿缘遗泽。 */

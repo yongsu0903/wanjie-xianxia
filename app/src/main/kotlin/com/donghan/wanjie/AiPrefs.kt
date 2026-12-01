@@ -17,6 +17,7 @@ object AiPrefs {
     private const val K_TEMP = "temperature"
     private const val K_LEN = "narrativeLength"
     private const val K_STYLE = "writingStyle"
+    private const val K_CACHE_CTRL = "enableCacheControl"
 
     fun load(ctx: Context): XianAi.Config {
         val sp = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -28,6 +29,7 @@ object AiPrefs {
             narrativeLength = sp.getString(K_LEN, XianAi.LENGTH_LONG) ?: XianAi.LENGTH_LONG,
             writingStyle = sp.getString(K_STYLE, com.donghan.wanjie.engine.WritingStyles.DEFAULT_ID)
                 ?: com.donghan.wanjie.engine.WritingStyles.DEFAULT_ID,
+            enableCacheControl = sp.getBoolean(K_CACHE_CTRL, false),
         )
     }
 
@@ -39,6 +41,7 @@ object AiPrefs {
             .putFloat(K_TEMP, cfg.temperature.toFloat())
             .putString(K_LEN, cfg.narrativeLength)
             .putString(K_STYLE, cfg.writingStyle)
+            .putBoolean(K_CACHE_CTRL, cfg.enableCacheControl)
             .apply()
     }
 }

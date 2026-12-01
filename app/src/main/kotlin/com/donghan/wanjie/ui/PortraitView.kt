@@ -8,7 +8,9 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -111,10 +113,29 @@ class PortraitView(
      */
     var selectedPanel: Int = PANEL_NARRATIVE
         set(value) {
-            field = value.coerceIn(PANEL_NARRATIVE, PortraitLayout.PANELS.lastIndex)
-            scrollY = 0f
-            invalidate()
+            val next = value.coerceIn(PANEL_NARRATIVE, PortraitLayout.PANELS.lastIndex)
+            if (field != next) {
+                field = next
+                scrollY = 0f
+                panelSwitchNanos = System.nanoTime()
+                updateInputVisibility()
+                requestLayout()
+                invalidate()
+            }
         }
+
+    private var celestialRects: PortraitLayout.CelestialRects? = null
+    private var worldMapHitRects: List<Pair<String, RectF>> = emptyList()
+    private var animStartNanos: Long = System.nanoTime()
+    private var panelSwitchNanos: Long = 0L
+    private var animQiRatio: Float = 0f
+    private var animLifespanRatio: Float = 1f
+    private var animBarInit: Boolean = false
+
+    private fun updateInputVisibility() {
+        val want = if (selectedPanel == PANEL_NARRATIVE) View.VISIBLE else View.GONE
+        if (input.visibility != want) input.visibility = want
+    }
 
     /** 玩家按下行动按钮时回调，带上当前选中的行动。 */
     var onAction: ((ActionResolver.Kind) -> Unit)? = null
@@ -278,8 +299,8 @@ class PortraitView(
             e1: MotionEvent?, e2: MotionEvent,
             distanceX: Float, distanceY: Float,
         ): Boolean {
-            val r = layoutRects ?: return false
-            val maxScroll = (contentHeight - r.content.height).coerceAtLeast(0f)
+            val cr = celestialRects ?: return false
+            val maxScroll = (contentHeight - cr.content.height).coerceAtLeast(0f)
             scrollY = (scrollY + distanceY).coerceIn(0f, maxScroll)
             invalidate()
             return true
@@ -293,8 +314,8 @@ class PortraitView(
         override fun onLongPress(e: MotionEvent) {
             // 长按导轨底部的「档」格 = 打开模型设置。
             // 设置不是高频操作，不值得占一个常驻入口；但也不能藏到玩家找不到。
-            val r = layoutRects ?: return
-            if (e.x <= r.rail.right && e.y >= r.systemCell.top && e.y <= r.systemCell.bottom) {
+            val cr = celestialRects ?: return
+            if (cr.saveBtn.contains(e.x, e.y) || cr.settingsBtn.contains(e.x, e.y)) {
                 onSettingsTapped?.invoke()
             }
         }
@@ -313,31 +334,68 @@ class PortraitView(
      * 不在 View 里各算一份（那样窄屏上「画得下、点不中」）。
      */
     private fun handleTap(x: Float, y: Float) {
-        val r = layoutRects ?: return
+        val cr = celestialRects ?: return
 
-        // 导轨
-        if (x <= r.rail.right && y in r.rail.top..r.rail.bottom) {
-            // 系统格优先判：它在导轨底部，与内容格不重叠，但先判更清楚
-            if (y >= r.systemCell.top && y <= r.systemCell.bottom) {
-                onSystemTapped?.invoke()
-                return
-            }
-            r.railCells.forEachIndexed { i, c ->
-                if (y >= c.top && y <= c.bottom) {
-                    // 再点一次已选中的面板 = 退回叙事流
-                    // （导轨上没有「叙事」这一格，需要一个退回去的动作）
-                    onPanelSelected?.invoke(if (selectedPanel == i) PANEL_NARRATIVE else i)
+        // 1. 顶栏右上角：存档 / 设置两枚方印
+        if (cr.saveBtn.contains(x, y)) {
+            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            onSystemTapped?.invoke()
+            return
+        }
+        if (cr.settingsBtn.contains(x, y)) {
+            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            onSettingsTapped?.invoke()
+            return
+        }
+
+        // 2. 底部 5 格常驻导航栏（0=星台 / 1=修行 / 2=百宝 / 3=红尘 / 4=九州）
+        if (cr.bottomNav.contains(x, y)) {
+            cr.navCells.forEachIndexed { idx, cell ->
+                if (cell.contains(x, y)) {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    if (idx == 0) {
+                        onPanelSelected?.invoke(PANEL_NARRATIVE)
+                    } else {
+                        val cat = PortraitLayout.CATEGORIES[idx - 1]
+                        val curCat = PortraitLayout.categoryIndexOfPanel(selectedPanel)
+                        if (curCat == idx - 1) {
+                            onPanelSelected?.invoke(PANEL_NARRATIVE)
+                        } else {
+                            onPanelSelected?.invoke(cat.panels.first())
+                        }
+                    }
                     return
                 }
             }
             return
         }
 
-        // 内容区：面板里的按钮 / 纪事筛选 / 叙事流点击重温（坐标要加回滚动量）
-        if (x >= r.content.left && x <= r.content.right &&
-            y >= r.content.top && y <= r.content.bottom
-        ) {
+        // 3. 二级子页签（四大入口内切换子面板）
+        if (selectedPanel != PANEL_NARRATIVE && cr.subTabBar.height > 1f && cr.subTabBar.contains(x, y)) {
+            val catIdx = PortraitLayout.categoryIndexOfPanel(selectedPanel).coerceAtLeast(0)
+            val panels = PortraitLayout.CATEGORIES[catIdx].panels
+            cr.subTabCells.forEachIndexed { idx, cell ->
+                if (cell.contains(x, y) && idx < panels.size) {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onPanelSelected?.invoke(panels[idx])
+                    return
+                }
+            }
+            return
+        }
+
+        // 4. 内容区：九州星轨舆图节点 / 面板按钮 / 纪事筛选 / 叙事流点击重温
+        if (cr.content.contains(x, y)) {
             val contentY = y + scrollY
+            if (selectedPanel == PanelContent.PANEL_WORLD) {
+                for ((regionId, rect) in worldMapHitRects) {
+                    if (rect.contains(x, contentY)) {
+                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onPanelAction?.invoke("move:$regionId")
+                        return
+                    }
+                }
+            }
             if (selectedPanel == PanelContent.PANEL_CHRONICLE) {
                 for ((f, rect) in chronicleFilterRects) {
                     if (rect.contains(x, contentY)) {
@@ -358,6 +416,7 @@ class PortraitView(
             }
             for ((id, rect) in panelActionRects) {
                 if (rect.contains(x, contentY)) {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     if (id.startsWith("chronicle:turn:")) {
                         id.removePrefix("chronicle:turn:").toIntOrNull()?.let { onReplayTurn?.invoke(it) }
                     } else {
@@ -369,7 +428,7 @@ class PortraitView(
             return
         }
 
-        if (y >= r.actionBar.top && y <= r.actionBar.bottom) {
+        if (selectedPanel == PANEL_NARRATIVE && y >= cr.actionBar.top && y <= cr.actionBar.bottom) {
             val L = actionLayout ?: return
             if (state?.dead == true) {
                 val b = L.execute
@@ -446,13 +505,14 @@ class PortraitView(
 
     /** 纯几何：行动条矩形 → 两排的排布。 */
     private fun computeActionLayout(W: Float, H: Float): PortraitLayout.ActionBarLayout {
-        val r = PortraitLayout.compute(W, H, density, safeTop = safeTop, safeBottom = safeBottom)
+        val cr = PortraitLayout.computeCelestial(
+            W, H, density, safeTop = safeTop, safeBottom = safeBottom, selectedPanel = PANEL_NARRATIVE,
+        )
         return PortraitLayout.actionBarLayout(
-            PortraitLayout.Box(
-                r.actionBar.left, r.actionBar.top, r.actionBar.right, r.actionBar.bottom,
-            ),
+            cr.actionBar,
             density,
             ActionResolver.Kind.entries.size,
+            inputDp = 36f,
         )
     }
 
@@ -461,16 +521,27 @@ class PortraitView(
         val H = height.toFloat()
         if (W <= 0f || H <= 0f) return
 
-        // 场景：远山云海 + 压暗 + 光柱 + 浮尘 + 暗角
-        drawScene(canvas, W, H)
+        val phaseSec = (System.nanoTime() - animStartNanos) / 1_000_000_000f
+        val panelBgBmp = when (selectedPanel) {
+            PanelContent.PANEL_CAVE -> art.panelScene("cave")
+            PanelContent.PANEL_ARTIFACT -> art.panelScene("artifact")
+            PanelContent.PANEL_ALCHEMY -> art.panelScene("alchemy")
+            PanelContent.PANEL_SECT -> art.panelScene("sect")
+            PanelContent.PANEL_STORAGE -> art.panelScene("trade")
+            else -> art.mountains
+        }
+        CelestialDraw.drawBackdrop(canvas, W, H, art, panelBgBmp, phaseSec)
 
         val r = PortraitLayout.compute(W, H, density, safeTop = safeTop, safeBottom = safeBottom)
+        val cr = PortraitLayout.computeCelestial(
+            W, H, density, safeTop = safeTop, safeBottom = safeBottom, selectedPanel = selectedPanel,
+        )
         val first = layoutRects == null
         layoutRects = r
+        celestialRects = cr
+        updateInputVisibility()
         if (first) onFirstLayout?.let { cb -> onFirstLayout = null; post { cb(r) } }
 
-        // 真机自检探针：面板切换时报一次「现在是第几块、导轨与行动条在哪」。
-        // 矩形直接取绘制用的那一份（量画同源），脚本照着点就一定点得中。
         if (probePanel != selectedPanel) {
             probePanel = selectedPanel
             val L = actionLayout ?: computeActionLayout(W, H)
@@ -479,29 +550,29 @@ class PortraitView(
             XianProbe.log(
                 "main",
                 "panel=$selectedPanel" +
-                    // 面板名从 PANELS 里取，不在脚本里写死 ——
-                    // 加一块面板不该让自检脚本跟着改代码
-                    " names=" + PortraitLayout.PANELS.joinToString(",") +
-                    " cells=" + r.railCells.joinToString("|") { box(it) } +
+                    " nav=" + cr.navCells.joinToString("|") { box(it) } +
                     " input=" + box(L.input) +
                     " exec=" + box(L.execute) +
                     " quicks=" + L.cells.joinToString("|") { box(it) },
             )
         }
 
-        drawTopBar(canvas, r, W)
-        drawRail(canvas, r)
-        drawContent(canvas, r)
-        drawActionBar(canvas, r)
-        drawToast(canvas, r)
+        drawCelestialTopBar(canvas, cr)
+        if (selectedPanel == PANEL_NARRATIVE) {
+            state?.let { s ->
+                CelestialDraw.drawMainStage(canvas, cr.stageBox, s, text, art, density, phaseSec)
+            }
+        } else {
+            drawSubTabBar(canvas, cr)
+        }
+        drawCelestialContent(canvas, cr, phaseSec)
+        if (selectedPanel == PANEL_NARRATIVE) {
+            drawActionBar(canvas, r.copy(actionBar = cr.actionBar))
+        }
+        drawBottomNav(canvas, cr)
+        drawToast(canvas, r.copy(content = cr.content, actionBar = if (selectedPanel == PANEL_NARRATIVE) cr.actionBar else cr.bottomNav))
 
-        // 外框只框住**叙事区**，不是整屏 ——
-        // 整屏画会压在导轨与行动条上，字直接看不清（真机第一次跑就看出来了）。
-        val clip = canvas.save()
-        canvas.clipRect(r.content.left, r.content.top, r.content.right, r.content.bottom)
-        XianMaterial.drawFrame(canvas, art, r.content.left, r.content.top,
-            r.content.width, r.content.height, alpha = 26)
-        canvas.restoreToCount(clip)
+        postInvalidateOnAnimation()
     }
 
     /** 内容区底部的短暂提示。 */
@@ -1172,7 +1243,36 @@ class PortraitView(
             strokeWidth = XianDims.HAIRLINE * density
         }
         canvas.drawLine(content.left + pad, y, content.right - pad, y, ruleP)
-        y += 14f * density
+        y += 12f * density
+
+        val phaseNow = (System.nanoTime() - animStartNanos) / 1_000_000_000f
+        if (selectedPanel == PanelContent.PANEL_WORLD) {
+            val mapH = (availW * 0.68f).coerceIn(180f * density, 250f * density)
+            val mapRect = RectF(content.left + pad, y, content.right - pad, y + mapH)
+            worldMapHitRects = CelestialDraw.drawWorldMap(canvas, mapRect, s, text, density, phaseNow)
+            y = mapRect.bottom + 14f * density
+        } else {
+            worldMapHitRects = emptyList()
+        }
+        if (selectedPanel == PanelContent.PANEL_SOCIAL) {
+            s.nemesis?.let { nem ->
+                val cardH = 68f * density
+                val cardRect = RectF(content.left + pad, y, content.right - pad, y + cardH)
+                CelestialDraw.drawNemesisCard(canvas, cardRect, s, nem, text, density)
+                y = cardRect.bottom + 12f * density
+            }
+        }
+        if (selectedPanel == PanelContent.PANEL_ARTIFACT && s.artifacts.isNotEmpty()) {
+            for (artInst in s.artifacts) {
+                val cardH = 54f * density
+                val cardRect = RectF(content.left + pad, y, content.right - pad, y + cardH)
+                CelestialDraw.drawArtifactCard(
+                    canvas, cardRect, artInst, artInst.uid == s.equippedArtifactId, text, density,
+                )
+                y = cardRect.bottom + 8f * density
+            }
+            y += 6f * density
+        }
 
         val chronicle = selectedPanel == PanelContent.PANEL_CHRONICLE
         val rowsToRender = if (chronicle) {
@@ -1325,16 +1425,19 @@ class PortraitView(
             }
         }
 
-        // ── 面板按钮 ──
+        // ── 面板按钮（双列墨玉格 + 主动作全宽流金强调）──
         if (panel.actions.isNotEmpty()) {
-            y += 16f * density
-            for (action in panel.actions) {
-                val h = PANEL_BTN_H_DP * density
-                val rect = RectF(content.left + pad, y, content.right - pad, y + h)
+            y += 14f * density
+            val (cells, endY) = PortraitLayout.layoutPanelButtons(
+                panel.actions, content.left + pad, content.right - pad, y, density,
+            )
+            for (cell in cells) {
+                val action = panel.actions[cell.index]
+                val rect = RectF(cell.box.left, cell.box.top, cell.box.right, cell.box.bottom)
                 drawPanelButton(canvas, rect, action)
                 panelActionRects += action.id to rect
-                y += h + 8f * density
             }
+            y = endY
         }
 
         return y + 8f * density
@@ -1741,5 +1844,173 @@ class PortraitView(
 
         /** 单纯给浮尘用的随机源（不参与游戏逻辑，不需要可复现）。 */
         private val RNG = java.util.Random()
+    }
+
+    // ── 玄曜星穹 · 顶栏 / 子页签 / 内容区 / 底栏 ─────────────────────
+
+    private fun drawCelestialTopBar(canvas: Canvas, cr: PortraitLayout.CelestialRects) {
+        val tb = cr.topBar
+        val plate = RectF(tb.left, tb.top, tb.right, tb.bottom + 2f * density)
+        XianMaterial.jadePanel(canvas, plate, density, art, alpha = 242)
+        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = XianPalette.borderSub
+            strokeWidth = XianDims.HAIRLINE * density
+        }
+        canvas.drawLine(tb.left, tb.bottom, tb.right, tb.bottom, line)
+
+        drawTopChip(canvas, cr.saveBtn, "档", highlight = false)
+        drawTopChip(canvas, cr.settingsBtn, "设", highlight = aiConfigured)
+
+        val s = state ?: return
+        if (!animBarInit) {
+            animQiRatio = s.qiRatio
+            animLifespanRatio = s.lifespanRatio
+            animBarInit = true
+        } else {
+            animQiRatio += (s.qiRatio - animQiRatio) * 0.18f
+            animLifespanRatio += (s.lifespanRatio - animLifespanRatio) * 0.18f
+        }
+
+        val pad = 12f * density
+        val nameP = text.paint(XianDims.FS_BODY, XianPalette.text1)
+        val row1Y = tb.top + 24f * density
+        canvas.drawText(s.name, tb.left + pad, row1Y, nameP)
+        val realmP = text.paint(XianDims.FS_LABEL, if (s.dead) XianPalette.danger else XianPalette.accentHi)
+        canvas.drawText(
+            if (s.dead) "已坐化" else s.realmName,
+            tb.left + pad + text.visibleWidth(nameP, s.name) + 8f * density,
+            row1Y,
+            realmP,
+        )
+        val subP = text.paint(XianDims.FS_TINY, XianPalette.text2)
+        canvas.drawText("${s.dateLabel()} · 灵石 ${s.spiritStones}", tb.left + pad, tb.bottom - 10f * density, subP)
+
+        val qiFull = !s.dead && s.qi >= s.breakthroughCost
+        drawBar(canvas, cr.qiBar, animQiRatio, if (qiFull) XianPalette.jade else XianPalette.astralHi, XianPalette.astralDim)
+        drawBar(canvas, cr.lifespanBar, animLifespanRatio, XianPalette.accentHi, XianPalette.accentDim)
+        val lp = text.paint(9.5f, XianPalette.text2)
+        lp.textAlign = Paint.Align.RIGHT
+        canvas.drawText(s.lifespanLabel(), cr.lifespanBar.left - 5f * density, cr.lifespanBar.centerY + lp.textSize * 0.36f, lp)
+    }
+
+    private fun drawTopChip(canvas: Canvas, box: PortraitLayout.Box, label: String, highlight: Boolean) {
+        val r = RectF(box.left, box.top, box.right, box.bottom)
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (highlight) XianMaterial.withAlpha(XianPalette.astral, 0.28f) else 0x88141028.toInt()
+        }
+        canvas.drawRoundRect(r, 3f * density, 3f * density, bg)
+        val bd = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1f * density
+            color = if (highlight) XianPalette.accent else XianPalette.borderSub
+        }
+        canvas.drawRoundRect(r, 3f * density, 3f * density, bd)
+        val tp = text.paint(XianDims.FS_TINY, if (highlight) XianPalette.accentHi else XianPalette.text2)
+        text.drawTextCentered(canvas, label, r.centerX(), text.baselineFor(tp, r.top, r.bottom), tp)
+    }
+
+    private fun drawSubTabBar(canvas: Canvas, cr: PortraitLayout.CelestialRects) {
+        val bar = cr.subTabBar
+        if (bar.height <= 1f) return
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC0C091C.toInt() }
+        canvas.drawRect(bar.left, bar.top, bar.right, bar.bottom, bg)
+        val catIdx = PortraitLayout.categoryIndexOfPanel(selectedPanel).coerceAtLeast(0)
+        val panels = PortraitLayout.CATEGORIES[catIdx].panels
+        val s = state
+        cr.subTabCells.forEachIndexed { idx, cell ->
+            val pId = panels.getOrNull(idx) ?: return@forEachIndexed
+            val on = pId == selectedPanel
+            val rect = RectF(cell.left, cell.top, cell.right, cell.bottom)
+            XianMaterial.jadePanel(canvas, rect, density, art, selected = on, glow = if (on) 0.28f else 0f, alpha = if (on) 245 else 190)
+            val tp = text.paint(XianDims.FS_LABEL, if (on) XianPalette.accentHi else XianPalette.text2)
+            text.drawTextCentered(canvas, PortraitLayout.PANELS[pId], rect.centerX(), text.baselineFor(tp, rect.top, rect.bottom), tp)
+            if (s != null) {
+                val badge = PanelContent.panelBadge(pId, s)
+                if (badge != PanelContent.BadgeTone.NONE) {
+                    drawBadgeDot(canvas, rect.right - 7f * density, rect.top + 7f * density, badge)
+                }
+            }
+        }
+    }
+
+    private fun drawCelestialContent(canvas: Canvas, cr: PortraitLayout.CelestialRects, phaseSec: Float) {
+        val content = cr.content
+        val pad = 16f * density
+        val availW = content.width - pad * 2f
+        if (availW <= 0f) return
+
+        val plate = RectF(
+            content.left + 8f * density, content.top + 4f * density,
+            content.right - 8f * density, content.bottom - 4f * density,
+        )
+        XianMaterial.jadePanel(canvas, plate, density, art, alpha = 228)
+
+        val fadeProgress = if (panelSwitchNanos == 0L) 1f else {
+            ((System.nanoTime() - panelSwitchNanos) / 160_000_000f).coerceIn(0f, 1f)
+        }
+        val offsetY = (1f - fadeProgress) * 8f * density
+
+        val save = canvas.save()
+        canvas.clipRect(plate.left, plate.top, plate.right, plate.bottom)
+        canvas.translate(0f, -scrollY + offsetY)
+        panelActionRects.clear()
+
+        var y = content.top + pad
+        y = if (selectedPanel == PANEL_NARRATIVE) {
+            drawNarrative(canvas, content, pad, availW, y)
+        } else {
+            drawPanel(canvas, content, pad, availW, y)
+        }
+        contentHeight = y - content.top + pad
+        canvas.restoreToCount(save)
+    }
+
+    private fun drawBottomNav(canvas: Canvas, cr: PortraitLayout.CelestialRects) {
+        val nav = cr.bottomNav
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF0070615.toInt() }
+        canvas.drawRect(nav.left, nav.top, nav.right, nav.bottom, bg)
+        val topLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = XianPalette.borderSub
+            strokeWidth = XianDims.HAIRLINE * density
+        }
+        canvas.drawLine(nav.left, nav.top, nav.right, nav.top, topLine)
+
+        val activeCat = if (selectedPanel == PANEL_NARRATIVE) -1 else PortraitLayout.categoryIndexOfPanel(selectedPanel)
+        val s = state
+        cr.navCells.forEachIndexed { idx, cell ->
+            val on = (idx == 0 && selectedPanel == PANEL_NARRATIVE) || (idx > 0 && activeCat == idx - 1)
+            if (on) {
+                val barP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = XianPalette.accentHi }
+                canvas.drawRect(cell.left + 14f * density, nav.top, cell.right - 14f * density, nav.top + 2.2f * density, barP)
+                val glowP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = XianMaterial.withAlpha(XianPalette.astral, 0.16f)
+                }
+                canvas.drawRect(cell.left + 4f * density, nav.top + 2f * density, cell.right - 4f * density, nav.bottom - 2f * density, glowP)
+            }
+            val tp = text.paint(
+                XianDims.FS_LABEL,
+                if (on) XianPalette.accentHi else XianPalette.text2,
+            )
+            tp.letterSpacing = 0.08f
+            text.drawTextCentered(canvas, PortraitLayout.NAV_LABELS[idx], cell.centerX, text.baselineFor(tp, cell.top, cell.bottom), tp)
+
+            if (idx > 0 && s != null) {
+                val badge = PanelContent.categoryBadge(idx - 1, s)
+                if (badge != PanelContent.BadgeTone.NONE) {
+                    drawBadgeDot(canvas, cell.right - 12f * density, cell.top + 10f * density, badge)
+                }
+            }
+        }
+    }
+
+    private fun drawBadgeDot(canvas: Canvas, cx: Float, cy: Float, tone: PanelContent.BadgeTone) {
+        val col = when (tone) {
+            PanelContent.BadgeTone.GOLD -> XianPalette.accentHi
+            PanelContent.BadgeTone.JADE -> XianPalette.jade
+            PanelContent.BadgeTone.DANGER -> XianPalette.danger
+            PanelContent.BadgeTone.NONE -> return
+        }
+        val dotP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = col }
+        canvas.drawCircle(cx, cy, 2.8f * density, dotP)
     }
 }

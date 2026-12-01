@@ -47,6 +47,7 @@ class SettingsView(
     private var selectedTemp: Double = initial.temperature
     private var selectedLength: String = WritingStyles.lengthById(initial.narrativeLength).id
     private var selectedStyle: String = WritingStyles.byId(initial.writingStyle).id
+    private var enableCacheControl: Boolean = initial.enableCacheControl
     private var keyVisible: Boolean = false
 
     private var safeTop = 0f
@@ -94,6 +95,8 @@ class SettingsView(
         val styleLabelY: Float,
         val styleChips: List<Pair<WritingStyles.Style, RectF>>,
         val styleDescY: Float,
+        val cacheChip: RectF,
+        val cacheStatsY: Float,
         val backBtn: RectF,
         val testBtn: RectF,
         val saveBtn: RectF,
@@ -149,6 +152,7 @@ class SettingsView(
         temperature = selectedTemp,
         narrativeLength = selectedLength,
         writingStyle = selectedStyle,
+        enableCacheControl = enableCacheControl,
     )
 
     fun setSafeInsets(topPx: Int, bottomPx: Int) {
@@ -236,6 +240,11 @@ class SettingsView(
                     invalidate()
                     return true
                 }
+            }
+            if (m.cacheChip.contains(x, y)) {
+                enableCacheControl = !enableCacheControl
+                invalidate()
+                return true
             }
             if (m.testBtn.contains(x, y)) {
                 runTest()
@@ -397,7 +406,12 @@ class SettingsView(
         val styleDescText = WritingStyles.byId(selectedStyle).desc
         val styleDescP = text.paint(XianDims.FS_TINY, XianPalette.text3)
         val styleDescLines = PortraitLayout.wrapLines(styleDescText, availW) { text.visibleWidth(styleDescP, it) }
-        y = styleDescY + styleDescLines.size * 18f * density + 14f * density
+        y = styleDescY + styleDescLines.size * 18f * density + 12f * density
+
+        // 上下文缓存开关与命中率诊断
+        val cacheChip = RectF(pad, y, pad + availW, y + 32f * density)
+        val cacheStatsY = cacheChip.bottom + 18f * density
+        y = cacheStatsY + 14f * density
 
         // 底部三钮：返回 / 验契 / 保存
         val btnGap = 10f * density
@@ -441,6 +455,8 @@ class SettingsView(
             styleLabelY = styleLabelY,
             styleChips = styleChips,
             styleDescY = styleDescY,
+            cacheChip = cacheChip,
+            cacheStatsY = cacheStatsY,
             backBtn = backBtn,
             testBtn = testBtn,
             saveBtn = saveBtn,
@@ -611,6 +627,23 @@ class SettingsView(
             canvas.drawText(l, m.pad, sdy, sdP)
             sdy += 18f * density
         }
+
+        // 上下文缓存标记开关 + 上次推演命中率诊断条
+        val cacheLabel = if (enableCacheControl) {
+            "✦ 显式缓存标记已开（适配 Claude / OpenRouter 中转）"
+        } else {
+            "显式缓存标记未开（DeepSeek / OpenAI 自动前缀缓存）"
+        }
+        drawChip(canvas, m.cacheChip, cacheLabel, enableCacheControl)
+        val stats = XianAi.lastCacheStats
+        val statsText = if (stats != null) {
+            "上次推演缓存命中：${stats.cachedTokens} / ${stats.promptTokens} token（${stats.hitRatePct}%）"
+        } else {
+            "尚无本次会话缓存统计（完成一次 AI 推演后实时显示）"
+        }
+        val stColor = if ((stats?.hitRatePct ?: 0) >= 50) XianPalette.jade else XianPalette.text3
+        val stP = text.paint(XianDims.FS_TINY, stColor)
+        canvas.drawText(statsText, m.pad, m.cacheStatsY, stP)
 
         // 底部三按钮
         drawSecondaryButton(canvas, m.backBtn, "返 回", XianPalette.text2)

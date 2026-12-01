@@ -378,16 +378,35 @@ class TurnReportView(
         val shown = full.substring(0, reveal.toInt().coerceIn(0, full.length))
 
         var y = top
-        val bodyP = text.paint(XianDims.FS_BODY, XianPalette.text1)
+        val bodyP = text.paint(XianDims.FS_BODY, XianPalette.text2)
         bodyP.letterSpacing = 0.05f
+        var inQuote = false
+        var lastLineEndX = left
+        var lastLineY = top
         for (para in shown.split('\n')) {
             if (para.isBlank()) continue
             val wrapped = PortraitLayout.wrapLines(para, availW) { text.visibleWidth(bodyP, it) }
             for (l in wrapped) {
                 y += bodyP.textSize * 1.95f
-                XianMaterial.engravedText(canvas, l, left, y, bodyP, density, depth = 0.35f)
+                inQuote = CelestialDraw.drawDialogueLine(canvas, l, left, y, bodyP, inQuote)
+                lastLineEndX = left + text.visibleWidth(bodyP, l)
+                lastLineY = y
             }
             y += 10f * density
+        }
+        // 流式出字呼吸竖标
+        if (reveal < full.length) {
+            val pulse = (0.25 + 0.65 * ((kotlin.math.sin(now / 180_000_000.0) + 1.0) * 0.5)).toFloat()
+            val curP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = XianMaterial.withAlpha(XianPalette.accentHi, pulse)
+            }
+            canvas.drawRect(
+                lastLineEndX + 3f * density,
+                lastLineY - bodyP.textSize * 0.85f,
+                lastLineEndX + 5f * density,
+                lastLineY + 2f * density,
+                curP,
+            )
         }
 
         if (aiFallback) {
@@ -469,14 +488,22 @@ class TurnReportView(
         }
         for (ph in b.phases) {
             y += 8f * density
-            val pnP = text.paint(XianDims.FS_TINY, XianPalette.accent)
-            y += pnP.textSize * 1.4f
-            canvas.drawText("· ${ph.name}", left + 8f * density, y, pnP)
+            val cardTop = y
+            val pnP = text.paint(XianDims.FS_TINY, XianPalette.accentHi)
             val pbP = text.paint(XianDims.FS_LABEL, XianPalette.text1)
-            for (l in PortraitLayout.wrapLines(ph.text, availW - 18f * density) { text.visibleWidth(pbP, it) }) {
+            val wrapped = PortraitLayout.wrapLines(ph.text, availW - 26f * density) { text.visibleWidth(pbP, it) }
+            val cardH = 12f * density + pnP.textSize * 1.4f + wrapped.size * pbP.textSize * 1.6f + 8f * density
+            val cardRect = RectF(left + 4f * density, cardTop, right - 4f * density, cardTop + cardH)
+            XianMaterial.jadePanel(canvas, cardRect, density, art, selected = false, alpha = 225)
+            val barP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = XianPalette.astralHi }
+            canvas.drawRect(cardRect.left, cardRect.top + 3f * density, cardRect.left + 2.5f * density, cardRect.bottom - 3f * density, barP)
+            y = cardTop + 8f * density + pnP.textSize * 1.2f
+            canvas.drawText("✦ ${ph.name}", cardRect.left + 12f * density, y, pnP)
+            for (l in wrapped) {
                 y += pbP.textSize * 1.6f
-                canvas.drawText(l, left + 14f * density, y, pbP)
+                canvas.drawText(l, cardRect.left + 12f * density, y, pbP)
             }
+            y = cardRect.bottom
         }
         return y + 8f * density
     }

@@ -94,7 +94,8 @@ object ActionResolver {
      * 这是刻意的：先天的命格定下了起点，后天的经营决定你能走多远。
      */
     fun cultivationEfficiency(state: RunState): Double {
-        val realmFactor = 1.0 + state.tier * 0.85
+        // 温和指数曲线（1.45^tier），与突破成本（1.9^tier）拉开合理差距而不致后期锁死中下灵根
+        val realmFactor = Math.pow(1.45, state.tier.toDouble())
         return wisdomMultiplier(state.wisdomTier) *
             rootMultiplier(state.rootGrade) *
             realmFactor *
@@ -104,8 +105,13 @@ object ActionResolver {
             affinityMultiplier(state) *
             artifactCultivationMultiplier(state) *
             toxicityMultiplier(state) *
-            injuryMultiplier(state)
+            injuryMultiplier(state) *
+            demonPathMultiplier(state)
     }
+
+    /** 魔道/邪修「抄近路」修得加成（×1.18），代价是闭关滋生心魔、渡劫更险。 */
+    fun demonPathMultiplier(state: RunState): Double =
+        if (state.pathToken == "demon" || state.pathToken == "evil") 1.18 else 1.0
 
     /** 洞府加成（1.00–1.60）。 */
     fun caveMultiplier(state: RunState): Double =
@@ -247,14 +253,20 @@ object ActionResolver {
             Kind.MEDITATE -> {
                 val days = 1
                 val base = 3.0
-                val gain = (base * cultivationEfficiency(state)).toInt().coerceAtLeast(1)
+                val epiphany = rng.nextInt(100) < 12
+                val gain = (base * cultivationEfficiency(state) * if (epiphany) 2.0 else 1.0).toInt().coerceAtLeast(1)
+                val story = if (epiphany) {
+                    "你在蒲团上静坐至五更，灵台忽明，真气自成一周天（小有顿悟）。"
+                } else {
+                    "你在蒲团上坐到天明。真气行过一整个周天，识海里安静了些。"
+                }
                 Outcome(
                     kind = kind,
                     daysSpent = days,
                     qiGain = gain,
                     stoneGain = 0,
                     attemptBreakthrough = false,
-                    narrative = "你在蒲团上坐到天明。真气行过一整个周天，识海里安静了些。",
+                    narrative = story,
                     chronicleKind = ChronicleEntry.KIND_CULTIVATE,
                 )
             }
@@ -373,12 +385,15 @@ object ActionResolver {
         val strikes = (fromTier + 1).coerceIn(2, 5)
         val profile = combatProfile(state)
         val toxPenalty = if (state.pillToxicity >= 80) 0.10 else 0.0
+        val demonPenalty = if (state.innerDemon >= 60) 0.08 else 0.0
         val totalRate = (
             RealmCatalog.baseSuccessRate(fromTier) +
                 state.breakthroughBoost +
+                state.breakthroughPity +
                 profile.hurtReducePct * 0.002 -
-                toxPenalty
-            ).coerceIn(0.25, 0.97)
+                toxPenalty -
+                demonPenalty
+            ).coerceIn(0.22, 0.97)
         val perStrike = Math.pow(totalRate, 1.0 / strikes)
 
         var survived = 0
@@ -386,8 +401,10 @@ object ActionResolver {
             if (rng.nextDouble() < perStrike) {
                 survived++
             } else {
-                val dieChance = if (fromTier >= 3 && state.pillToxicity >= 80) {
-                    (0.15 - profile.deathReducePct * 0.005).coerceAtLeast(0.03)
+                val dieChance = if (fromTier >= 3 && (state.pillToxicity >= 80 || state.innerDemon >= 60)) {
+                    val baseDie = (if (state.pillToxicity >= 80) 0.15 else 0.0) +
+                        (if (state.innerDemon >= 60) 0.08 else 0.0)
+                    (baseDie - profile.deathReducePct * 0.005).coerceAtLeast(0.03)
                 } else {
                     0.0
                 }
@@ -420,6 +437,31 @@ object ActionResolver {
      * 成功：层级 +1、小层归零、修为清空、**寿元上限随之提高**（这是延寿的唯一来源）。
      * 练气→筑基无雷劫；筑基以上冲关必渡天劫。
      */
+    /** 预估当前冲关突破成功率（供洞府面板显示，与实际判定同源）。 */
+    fun estimatedBreakthroughRate(state: RunState): Double {
+        val toxPenalty = if (state.pillToxicity >= 80) 0.10 else 0.0
+        val demonPenalty = if (state.innerDemon >= 60) 0.08 else 0.0
+        return if (state.tier >= 1) {
+            val profile = combatProfile(state)
+            (
+                RealmCatalog.baseSuccessRate(state.tier) +
+                    state.breakthroughBoost +
+                    state.breakthroughPity +
+                    profile.hurtReducePct * 0.002 -
+                    toxPenalty -
+                    demonPenalty
+                ).coerceIn(0.22, 0.97)
+        } else {
+            (
+                RealmCatalog.baseSuccessRate(state.tier) +
+                    state.breakthroughBoost +
+                    state.breakthroughPity -
+                    toxPenalty -
+                    demonPenalty
+                ).coerceIn(0.18, 0.98)
+        }
+    }
+
     fun attemptBreakthrough(state: RunState, rng: Rng): BreakthroughResult {
         val cost = RealmCatalog.breakthroughCost(state.tier)
         if (state.qi < cost || state.tier >= RealmCatalog.maxTier) {
@@ -437,8 +479,14 @@ object ActionResolver {
         }
 
         val toxPenalty = if (state.pillToxicity >= 80) 0.10 else 0.0
-        val rate = (RealmCatalog.baseSuccessRate(state.tier) + state.breakthroughBoost - toxPenalty)
-            .coerceIn(0.20, 0.98)
+        val demonPenalty = if (state.innerDemon >= 60) 0.08 else 0.0
+        val rate = (
+            RealmCatalog.baseSuccessRate(state.tier) +
+                state.breakthroughBoost +
+                state.breakthroughPity -
+                toxPenalty -
+                demonPenalty
+            ).coerceIn(0.18, 0.98)
         val ok = rng.nextDouble() < rate
 
         return if (ok) {

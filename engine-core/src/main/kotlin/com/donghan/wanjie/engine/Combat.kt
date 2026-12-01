@@ -20,7 +20,7 @@ package com.donghan.wanjie.engine
  * | 打赢比自己弱的 | +小 | +中 | 低 | 否 |
  * | 打赢平级 | +中 | +中 | 中 | 极低 |
  * | 打赢比自己强（越阶） | +大 | +大 | **高** | 有 |
- * | 打输 | −三成 | −三成 | 高 | 按差距 |
+ * | 打输 | −三成 | −三成 | 高 | 按差距（敌强则险） |
  *
  * 「越阶赢」收益最大但代价也最大 —— 这是修仙的爽点，不是白给的。
  */
@@ -39,16 +39,13 @@ object Combat {
     }
 
     /**
-     * 引擎裁定战斗胜负（当模型交回 `outcome = "fought"` 时由引擎按境界差与装备掷骰定死输赢）。
-     *
-     * 已有显式 `"win"` / `"lose"` 保持原样，不破坏既有单测契约。
+     * 计算玩家对阵指定境界对手的引擎胜率（单一事实源，供 [arbitrateOutcome] 与 [powerAnchor] 共用）。
      */
-    fun arbitrateOutcome(state: RunState, report: Report, rng: Rng): Report {
-        if (report.outcome != "fought") return report
-        val enemyTier = report.enemyRealm.coerceIn(0, RealmCatalog.maxTier)
+    fun winChanceFor(state: RunState, enemyRealm: Int): Double {
+        val enemyTier = enemyRealm.coerceIn(0, RealmCatalog.maxTier)
         val gap = (state.tier - enemyTier).coerceIn(-MAX_TIER_GAP, MAX_TIER_GAP)
         val profile = ActionResolver.combatProfile(state)
-        val winChance = (
+        return (
             0.55 +
                 gap * 0.16 +
                 profile.hurtReducePct * 0.004 +
@@ -56,6 +53,36 @@ object Combat {
                 (if (state.injured) 0.12 else 0.0) -
                 (if (state.pillToxicity >= 80) 0.08 else 0.0)
             ).coerceIn(0.08, 0.94)
+    }
+
+    /**
+     * 给 [AiTurn.turnPrompt] 注入的战力尺度锚点，让模型按引擎真实实力写交锋，不致出现「练气秒杀金丹」的文账割裂。
+     */
+    fun powerAnchor(state: RunState): String {
+        val samePct = Math.round(winChanceFor(state, state.tier) * 100)
+        val higherTier = (state.tier + 1).coerceAtMost(RealmCatalog.maxTier)
+        val higherPct = Math.round(winChanceFor(state, higherTier) * 100)
+        val higherName = RealmCatalog.nameOf(higherTier)
+        val stance = when {
+            samePct >= 70 -> "同阶占优"
+            samePct >= 50 -> "同阶势均"
+            else -> "体况受制、同阶吃紧"
+        }
+        return if (higherTier > state.tier) {
+            "同阶（${RealmCatalog.nameOf(state.tier)}）胜算约 $samePct%（$stance）；越一阶战${higherName}胜算约 $higherPct%"
+        } else {
+            "同阶（${RealmCatalog.nameOf(state.tier)}）胜算约 $samePct%（$stance）"
+        }
+    }
+
+    /**
+     * 引擎裁定战斗胜负（当模型交回 `outcome = "fought"` 时由引擎按境界差与装备掷骰定死输赢）。
+     *
+     * 已有显式 `"win"` / `"lose"` 保持原样，不破坏既有单测契约。
+     */
+    fun arbitrateOutcome(state: RunState, report: Report, rng: Rng): Report {
+        if (report.outcome != "fought") return report
+        val winChance = winChanceFor(state, report.enemyRealm)
         val won = rng.nextDouble() < winChance
         return report.copy(outcome = if (won) "win" else "lose")
     }
@@ -85,7 +112,7 @@ object Combat {
         if (state.dead) return Consequence()
 
         val enemyTier = report.enemyRealm.coerceIn(0, RealmCatalog.maxTier)
-        // 敌人不能比玩家高太多：那种情况模型该写成「你根本看不清他怎么出手」
+        // gap > 0 表示对手比玩家境界高；gap < 0 表示对手比玩家弱
         val gap = (enemyTier - state.tier).coerceIn(-MAX_TIER_GAP, MAX_TIER_GAP)
         val won = report.outcome == "win"
         val enemyName = report.enemy.ifBlank { "对手" }
@@ -127,13 +154,14 @@ object Combat {
                 },
             )
         } else {
-            // 打输：修为与灵石各掉三成（法宝护体可减轻部分损失）；差距大时可能陨落
+            // 打输：修为与灵石各掉三成（法宝护体可减轻部分损失）；对手境界越高越容易陨落
             val lossRate = (0.3 * (1.0 - profile.lossReduceRatio)).coerceIn(0.15, 0.30)
             val qiLoss = (state.qi * lossRate).toInt()
             val stoneLoss = (state.spiritStones * lossRate).toInt()
+            // gap = enemyTier - state.tier：gap >= 3 为高 3 境以上强敌，gap >= 1 为高 1–2 境对手
             val baseDieChance = when {
-                gap <= -3 -> 22
-                gap <= -1 -> 10
+                gap >= 3 -> 22
+                gap >= 1 -> 10
                 else -> 4
             }
             val dieChance = (baseDieChance - profile.deathReducePct).coerceAtLeast(1)
@@ -161,8 +189,12 @@ object Combat {
             qi = (state.qi + c.qiDelta).coerceIn(0, state.breakthroughCost),
             spiritStones = (state.spiritStones + c.stonesDelta).coerceAtLeast(0),
             injured = state.injured || c.hurt,
-        )
-        if (c.death || Lifespan.isDead(next.elapsedDays, next.tier)) {
+        ).withSyncedSublevel()
+        val lifespanEnded = Lifespan.isDead(next.elapsedDays, next.tier, next.bonusLifespanDays)
+        if (c.death && !lifespanEnded && next.hasAvatar) {
+            // 炼虚身外化身替死：化身碎裂，本体带伤脱险
+            next = next.copy(hasAvatar = false, injured = true)
+        } else if (c.death || lifespanEnded) {
             next = next.copy(dead = true)
         }
         return next

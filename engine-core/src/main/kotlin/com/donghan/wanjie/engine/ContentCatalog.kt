@@ -445,6 +445,35 @@ object ContentCatalog {
     /** 坊市出售的丹药。 */
     val MARKET_PILLS = listOf("juqi_dan", "juqi_dan", "peiyuan_dan")
 
+    /** 坊市常备可直接购买的商品列表。 */
+    val MARKET_BUY_ITEMS = listOf("lingcao", "xuantie", "juqi_dan", "huichun_dan", "peiyuan_dan")
+
+    /** 物品基准灵石价（供坊市直接买卖按州域商路折算）。 */
+    fun itemBasePrice(id: String): Int = when (id) {
+        "lingcao" -> 12
+        "xuantie" -> 25
+        "shougu" -> 30
+        "canjuan" -> 45
+        "juqi_dan" -> 40
+        "huichun_dan" -> 50
+        "peiyuan_dan" -> 95
+        "pozhang_dan" -> 160
+        "xuming_dan" -> 450
+        else -> 15
+    }
+
+    /** 坊市买入价：商路越通达（如洛水 1.5）越便宜，闭塞处（如玄冰原 0.7）越贵。 */
+    fun buyPrice(id: String, region: Region): Int {
+        val factor = (1.28 - region.trade * 0.24).coerceIn(0.88, 1.25)
+        return Math.round(itemBasePrice(id) * factor).toInt().coerceAtLeast(5)
+    }
+
+    /** 坊市卖出价：商路越通达回收价越高。 */
+    fun sellPrice(id: String, region: Region): Int {
+        val factor = (0.48 + region.trade * 0.18).coerceIn(0.55, 0.80)
+        return Math.round(itemBasePrice(id) * factor).toInt().coerceAtLeast(3)
+    }
+
     // ── 丹炉与丹方（丹房面板）──────────────────────────────────────
 
     data class Furnace(
@@ -571,6 +600,41 @@ object ContentCatalog {
             desc = "可佩于腰间的袖珍火鼎，温养气海，亦助丹房控火。",
             ironCost = 2, boneCost = 0, herbCost = 2, stoneCost = 60, reqTier = 1,
             qiBonusPerRune = 0.015, alchemyBonus = 0.08,
+        ),
+        ArtifactPattern(
+            id = "needle_feizhen",
+            name = "寒芒飞针",
+            desc = "坊市散修惯用的袖中快器，造价轻省，专挑破绽劫掠战利。",
+            ironCost = 1, boneCost = 1, herbCost = 0, stoneCost = 35, reqTier = 0,
+            hurtReducePerRune = 0.02, lootBonusPerRune = 0.08,
+        ),
+        ArtifactPattern(
+            id = "sword_zhaoye",
+            name = "照夜青锋",
+            desc = "仿古名剑「照夜」形制，剑脊留一线隐裂，气机相合时攻守兼备。",
+            ironCost = 3, boneCost = 1, herbCost = 0, stoneCost = 90, reqTier = 1,
+            hurtReducePerRune = 0.04, lootBonusPerRune = 0.07,
+        ),
+        ArtifactPattern(
+            id = "blade_liaoyuan",
+            name = "赤炭短刀",
+            desc = "取赤霄「燎原」之意，刃口暗红如炭，出刀极狠、缴获最丰。",
+            ironCost = 4, boneCost = 2, herbCost = 0, stoneCost = 160, reqTier = 2,
+            hurtReducePerRune = 0.05, deathReducePerRune = 0.01, lootBonusPerRune = 0.11,
+        ),
+        ArtifactPattern(
+            id = "swordbox_baina",
+            name = "百衲断剑匣",
+            desc = "效万象宗百衲剑匣，以七截断剑归序镇气，既助吐纳亦能护身。",
+            ironCost = 4, boneCost = 2, herbCost = 2, stoneCost = 180, reqTier = 2,
+            qiBonusPerRune = 0.025, hurtReducePerRune = 0.06, deathReducePerRune = 0.02,
+        ),
+        ArtifactPattern(
+            id = "jade_tingshuang",
+            name = "听霜寒玉剑",
+            desc = "采北渊寒铁母雕琢，剑身如冻住的月光，危急关头可替主挡劫。",
+            ironCost = 5, boneCost = 3, herbCost = 2, stoneCost = 280, reqTier = 3,
+            qiBonusPerRune = 0.035, hurtReducePerRune = 0.07, deathReducePerRune = 0.03, lootBonusPerRune = 0.08,
         ),
     )
 
@@ -738,6 +802,11 @@ object ContentCatalog {
         Npc("suhongyi", "苏红衣", "luoxia", "散修", "落霞谷的散修，性情爽利，剑法不俗。"),
         Npc("bingpo", "冰魄仙子", "xuanbing", "独行者", "玄冰原的独行者，寡言少语，来历不明。"),
         Npc("haiweng", "海翁", "wuyai", "老船夫", "无涯海的老船夫，知道许多别人不知道的事。"),
+        Npc("daoba_laoqi", "刀疤老七", "qingniu", "赤脚散修", "南疆来的野路散修，曾赤脚在大比连挑十一场，惜鞋如命。"),
+        Npc("laozhoutou", "老周头", "yunlu", "丹房老匠", "云麓山脚守着破炉的老丹匠，嘴硬心细，大比前总熬通宵炼丹。"),
+        Npc("liusan", "刘三", "luoshui", "收尸头领", "洛水坊市东头收尸队的头儿，见过无数修士死法，话少心明。"),
+        Npc("sunguafu", "孙寡妇", "luoshui", "当铺掌柜", "洛水坊市南头当铺东家，三分利从不松口，却立规「押命的不当」。"),
+        Npc("zhaoai", "赵矮子", "luoxia", "收货旧客", "落霞谷一带专收修士遗物的矮个老油条，一眼看穿法宝气机真伪。"),
     )
 
     fun npcOf(id: String): Npc? = NPCS.firstOrNull { it.id == id }
@@ -770,6 +839,11 @@ object ContentCatalog {
         NpcFavor("suhongyi", "xuantie", 3, "苏红衣把几块精炼玄铁抛了过来。"),
         NpcFavor("bingpo", "pozhang_dan", 1, "冰魄仙子留下一枚冰玉封存的破障丹。"),
         NpcFavor("haiweng", "xuming_dan", 1, "海翁从船舱暗格里摸出一枚续命丹。"),
+        NpcFavor("daoba_laoqi", "juqi_dan", 2, "刀疤老七把攒下的两枚聚气丹拍在你掌心：「上台手别抖。」"),
+        NpcFavor("laozhoutou", "huichun_dan", 2, "老周头从灰堆边摸出两枚成色最好的回春丹递过来。"),
+        NpcFavor("liusan", "shougu", 3, "刘三从板车暗格里取出三块完好的妖兽骨交给你。"),
+        NpcFavor("sunguafu", "xuantie", 3, "孙寡妇破例免了息钱，把库里三块死当的精炼玄铁推到柜台前。"),
+        NpcFavor("zhaoai", "canjuan", 2, "赵矮子鬼祟塞来两卷没沾晦气的古修残篇。"),
     )
 
     fun npcFavorOf(npcId: String): NpcFavor? = NPC_FAVORS.firstOrNull { it.npcId == npcId }
@@ -805,4 +879,15 @@ object ContentCatalog {
     )
 
     fun worldEventOf(id: String?): WorldEvent? = WORLD_EVENTS.firstOrNull { it.id == id }
+
+    /** 拒收心魔深重者（心魔 ≥ 60）的名门正派。 */
+    val RIGHTEOUS_SECTS = setOf("taixu", "wujiu")
+
+    /** 仙人期终局称号。 */
+    fun endingLabel(id: String): String = when (id) {
+        "ascend" -> "飞升上界"
+        "anchor" -> "留世镇脉"
+        "gate" -> "叩万界之门"
+        else -> ""
+    }
 }

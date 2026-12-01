@@ -273,4 +273,239 @@ object PortraitLayout {
         if (cur.isNotEmpty()) lines += cur.toString()
         return lines
     }
+
+    // ── 玄曜星穹 · 四大入口 + 主舞台 + 星轨舆图 + 双列器物卡 ─────────
+
+    data class Category(
+        val id: String,
+        val label: String,
+        val panels: List<Int>,
+    )
+
+    /** 10 个子面板收拢为 4 大主入口（0=修行 / 1=百宝 / 2=红尘 / 3=九州）。 */
+    val CATEGORIES: List<Category> = listOf(
+        Category("cultivate", "修行", listOf(PanelContent.PANEL_BODY, PanelContent.PANEL_TECHNIQUE, PanelContent.PANEL_CAVE)),
+        Category("treasure", "百宝", listOf(PanelContent.PANEL_ARTIFACT, PanelContent.PANEL_ALCHEMY, PanelContent.PANEL_STORAGE)),
+        Category("mortal", "红尘", listOf(PanelContent.PANEL_SOCIAL, PanelContent.PANEL_SECT)),
+        Category("realm", "九州", listOf(PanelContent.PANEL_WORLD, PanelContent.PANEL_CHRONICLE)),
+    )
+
+    /** 底栏 5 格标签：星台（主舞台）+ 四大入口。 */
+    val NAV_LABELS: List<String> = listOf("星台", "修行", "百宝", "红尘", "九州")
+
+    fun categoryIndexOfPanel(panel: Int): Int =
+        CATEGORIES.indexOfFirst { panel in it.panels }
+
+    data class CelestialRects(
+        val topBar: Box,
+        val subTabBar: Box,
+        /** 主舞台区域（仅在星台主屏非空，占内容区上半部分）。 */
+        val stageBox: Box,
+        /** 滚动内容区（星台模式为下方书卷叙事；面板模式为全宽内容区）。 */
+        val content: Box,
+        /** 自由输入 + 4 快捷行动条（仅星台主屏显示，位于底栏正上方）。 */
+        val actionBar: Box,
+        /** 底部 5 格常驻导航栏。 */
+        val bottomNav: Box,
+        val navCells: List<Box>,
+        val subTabCells: List<Box>,
+        val lifespanBar: Box,
+        val qiBar: Box,
+        /** 顶栏右上角存档/设置快捷按钮。 */
+        val saveBtn: Box,
+        val settingsBtn: Box,
+    )
+
+    /**
+     * 玄曜星穹主屏纯几何计算（全宽内容区，彻底移除拥挤的 46dp 10 格左导轨）。
+     */
+    fun computeCelestial(
+        widthPx: Float,
+        heightPx: Float,
+        density: Float,
+        safeTop: Float = 0f,
+        safeBottom: Float = 0f,
+        selectedPanel: Int = -1,
+    ): CelestialRects {
+        val topH = 60f * density
+        val navH = 50f * density
+        val actH = 88f * density
+        val subH = 36f * density
+
+        val usableTop = safeTop
+        val usableBottom = heightPx - safeBottom
+
+        val topBar = Box(0f, usableTop, widthPx, usableTop + topH)
+        val bottomNav = Box(0f, usableBottom - navH, widthPx, usableBottom)
+
+        val navW = widthPx / NAV_LABELS.size
+        val navCells = NAV_LABELS.indices.map { i ->
+            Box(i * navW, bottomNav.top, (i + 1) * navW, bottomNav.bottom)
+        }
+
+        // 顶栏右侧：存档 / 设置两枚紧凑方印 + 左侧寿元/修为双条
+        val pad = 10f * density
+        val btnW = 30f * density
+        val btnH = 26f * density
+        val btnGap = 5f * density
+        val btnTop = topBar.top + 8f * density
+        val settingsBtn = Box(widthPx - pad - btnW, btnTop, widthPx - pad, btnTop + btnH)
+        val saveBtn = Box(settingsBtn.left - btnGap - btnW, btnTop, settingsBtn.left - btnGap, btnTop + btnH)
+
+        val barH = 4f * density
+        val barW = (widthPx * 0.30f).coerceAtMost((saveBtn.left - widthPx * 0.42f).coerceAtLeast(64f * density))
+        val barRight = widthPx - pad
+        val lifespanBar = Box(barRight - barW, topBar.bottom - 9f * density - barH, barRight, topBar.bottom - 9f * density)
+        val qiBar = Box(barRight - barW, lifespanBar.top - barH - 4f * density, barRight, lifespanBar.top - 4f * density)
+
+        val isStage = selectedPanel < 0
+        if (isStage) {
+            val actionBar = Box(0f, bottomNav.top - actH, widthPx, bottomNav.top)
+            val bodyTop = topBar.bottom
+            val bodyBottom = actionBar.top
+            val stageH = ((bodyBottom - bodyTop) * 0.36f).coerceIn(136f * density, 224f * density)
+            val stageBox = Box(0f, bodyTop, widthPx, (bodyTop + stageH).coerceAtMost(bodyBottom))
+            val content = Box(0f, stageBox.bottom, widthPx, bodyBottom)
+            return CelestialRects(
+                topBar = topBar,
+                subTabBar = Box(0f, bodyTop, widthPx, bodyTop),
+                stageBox = stageBox,
+                content = content,
+                actionBar = actionBar,
+                bottomNav = bottomNav,
+                navCells = navCells,
+                subTabCells = emptyList(),
+                lifespanBar = lifespanBar,
+                qiBar = qiBar,
+                saveBtn = saveBtn,
+                settingsBtn = settingsBtn,
+            )
+        } else {
+            val catIdx = categoryIndexOfPanel(selectedPanel).coerceAtLeast(0)
+            val panels = CATEGORIES[catIdx].panels
+            val subTabBar = Box(0f, topBar.bottom, widthPx, topBar.bottom + subH)
+            val tabPad = 12f * density
+            val tabGap = 8f * density
+            val tabAvail = (widthPx - tabPad * 2f - tabGap * (panels.size - 1).coerceAtLeast(0)).coerceAtLeast(1f)
+            val tabW = tabAvail / panels.size.coerceAtLeast(1)
+            val subTabCells = panels.indices.map { i ->
+                val l = tabPad + i * (tabW + tabGap)
+                Box(l, subTabBar.top + 4f * density, l + tabW, subTabBar.bottom - 4f * density)
+            }
+            val content = Box(0f, subTabBar.bottom, widthPx, bottomNav.top)
+            return CelestialRects(
+                topBar = topBar,
+                subTabBar = subTabBar,
+                stageBox = Box(0f, subTabBar.bottom, widthPx, subTabBar.bottom),
+                content = content,
+                actionBar = Box(0f, bottomNav.top, widthPx, bottomNav.top),
+                bottomNav = bottomNav,
+                navCells = navCells,
+                subTabCells = subTabCells,
+                lifespanBar = lifespanBar,
+                qiBar = qiBar,
+                saveBtn = saveBtn,
+                settingsBtn = settingsBtn,
+            )
+        }
+    }
+
+    /** 面板按钮双列网格单元（主动作全宽，常规短操作双列）。 */
+    data class PanelButtonCell(val index: Int, val box: Box, val fullWidth: Boolean)
+
+    fun isPrimaryPanelAction(id: String): Boolean =
+        id == "cultivate:breakthrough" ||
+            id == "cultivate:avatar" ||
+            id == "nemesis:duel" ||
+            id == "system:reincarnate" ||
+            id.startsWith("ending:") ||
+            id.startsWith("world:event:")
+
+    fun layoutPanelButtons(
+        actions: List<PanelContent.Action>,
+        left: Float,
+        right: Float,
+        startY: Float,
+        density: Float,
+    ): Pair<List<PanelButtonCell>, Float> {
+        val cells = mutableListOf<PanelButtonCell>()
+        val gap = 8f * density
+        val fullH = 44f * density
+        val halfH = 42f * density
+        val availW = (right - left).coerceAtLeast(1f)
+        val halfW = (availW - gap) / 2f
+
+        var y = startY
+        var col = 0
+        for (i in actions.indices) {
+            val a = actions[i]
+            val full = isPrimaryPanelAction(a.id)
+            if (full) {
+                if (col == 1) {
+                    y += halfH + gap
+                    col = 0
+                }
+                cells += PanelButtonCell(i, Box(left, y, right, y + fullH), fullWidth = true)
+                y += fullH + gap
+            } else {
+                val nextIsFullOrLast = (i == actions.lastIndex) || isPrimaryPanelAction(actions[i + 1].id)
+                if (col == 0 && nextIsFullOrLast) {
+                    cells += PanelButtonCell(i, Box(left, y, right, y + halfH), fullWidth = true)
+                    y += halfH + gap
+                } else {
+                    val l = if (col == 0) left else left + halfW + gap
+                    cells += PanelButtonCell(i, Box(l, y, l + halfW, y + halfH), fullWidth = false)
+                    if (col == 0) {
+                        col = 1
+                    } else {
+                        col = 0
+                        y += halfH + gap
+                    }
+                }
+            }
+        }
+        if (col == 1) y += halfH + gap
+        return cells to y
+    }
+
+    /** 九州星轨舆图节点坐标（纯几何，供 Canvas 绘制与点击命中同源使用）。 */
+    data class MapNode(
+        val regionId: String,
+        val name: String,
+        val cx: Float,
+        val cy: Float,
+        val radius: Float,
+    )
+
+    val MAP_EDGES: List<Pair<String, String>> = listOf(
+        "qingniu" to "yunlu",
+        "yunlu" to "luoshui",
+        "yunlu" to "luoxia",
+        "luoshui" to "wuyai",
+        "luoxia" to "xuanbing",
+        "luoshui" to "luoxia",
+        "xuanbing" to "wuyai",
+    )
+
+    fun worldMapNodes(mapBox: Box, density: Float): List<MapNode> {
+        val norm = mapOf(
+            "qingniu" to (0.20f to 0.76f),
+            "yunlu" to (0.36f to 0.50f),
+            "luoshui" to (0.62f to 0.64f),
+            "luoxia" to (0.50f to 0.28f),
+            "xuanbing" to (0.80f to 0.22f),
+            "wuyai" to (0.84f to 0.76f),
+        )
+        val r = 20f * density
+        return ContentCatalog.REGIONS.map { reg ->
+            val (nx, ny) = norm[reg.id] ?: (0.5f to 0.5f)
+            MapNode(
+                regionId = reg.id,
+                name = reg.name,
+                cx = mapBox.left + mapBox.width * nx,
+                cy = mapBox.top + mapBox.height * ny,
+                radius = r,
+            )
+        }
+    }
 }

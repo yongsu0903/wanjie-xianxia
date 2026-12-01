@@ -5,19 +5,14 @@ package com.donghan.wanjie.engine
  *
  * ## 为什么不能整本塞
  *
- * 38 章 26 万字约 39 万 token，任何模型都装不下，就算装得下也不该花这个钱。
- * 每回合真正相关的通常只有几节：当前所在地、当前境界、正在做的事。
+ * 41 章近 30 万字，任何模型都不该整本塞。
+ * 每回合真正相关的通常只有几节：当前所在地、当前境界、所属宗门、进行中的九州大事、正在做的事。
  *
  * ## 怎么选
  *
- * 按「关键词命中数」打分，取前若干节，总字数不超过 [budget]。
- * 这不是语义检索，是**关键词加权** —— 够用，且可解释、可断言、不花钱。
- * 真要语义检索得再加一个 embedding 服务，那是另一轮的事。
- *
- * ## 为什么不用 JSON
- *
- * 78 万字的 JSON 要全量解析才拿得到条目，启动就要几百毫秒和一份额外内存。
- * 用行分隔的纯文本，边读边切，取用哪节就只留哪节。
+ * 双路关键词加权（零外部依赖、可解释、可断言）：
+ * - **结构化锚点**（州域 / 境界 / 宗门 / 九州大事 / 宿敌）：命中章名或小节标题时给予更高权重，避免被通用词淹没；
+ * - **自由行动词**：按 2 字以上片段与 2 字滑窗匹配，捕捉玩家本回合的具体意图。
  */
 object Lore {
 
@@ -64,7 +59,7 @@ object Lore {
     }
 
     /**
-     * 挑出与当前处境最相关的几节。
+     * 挑出与当前处境最相关的几节（基础入口，保留兼容既有调用与单测）。
      *
      * @param query 由调用方拼的检索词：所在地、境界、这一回合的行动
      * @param budget 总字数上限（按汉字数，不含空白）
@@ -74,8 +69,64 @@ object Lore {
         query: String,
         budget: Int = 2500,
         maxSections: Int = 5,
+    ): String = retrieveWeighted(sections, anchors = emptyList(), query = query, budget = budget, maxSections = maxSections)
+
+    /**
+     * 基于 [RunState] 的结构化锚点检索：
+     * 自动抽取州域、当前境界（含上三境 39–41 补卷）、所属宗门、正在开启的九州大事与宿敌锚点，
+     * 配合玩家本回合自由输入词打分，避免高境或宗门设定被高频通用词挤掉。
+     */
+    fun retrieveForState(
+        sections: List<Section>,
+        state: RunState,
+        action: String,
+        budget: Int = 2500,
+        maxSections: Int = 5,
     ): String {
-        if (sections.isEmpty() || query.isBlank()) return ""
+        val anchors = buildList {
+            add(state.region.name)
+            add(RealmCatalog.nameOf(state.tier))
+            state.sect?.let { add(it.name) }
+            ContentCatalog.worldEventOf(state.activeWorldEvent)?.let { ev ->
+                if (!state.worldEventDone) {
+                    add(ev.name)
+                    when (ev.id) {
+                        "sect_tournament" -> add("宗门大比")
+                        "auction" -> add("拍卖会")
+                        "secret_realm" -> add("秘境")
+                    }
+                }
+            }
+            state.nemesis?.let { nem ->
+                if (!nem.dead && (action.contains(nem.name) || action.contains("宿敌") || action.contains("大比"))) {
+                    add("宿敌")
+                }
+            }
+            if (state.equippedArtifact() != null && (action.contains("法宝") || action.contains("剑") || action.contains("炼器"))) {
+                add("法宝")
+            }
+        }.filter { it.length >= 2 }.distinct()
+
+        val query = listOf(state.region.name, state.region.desc, state.realmName, action)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        return retrieveWeighted(sections, anchors = anchors, query = query, budget = budget, maxSections = maxSections)
+    }
+
+    /**
+     * 双路加权检索核心。
+     */
+    fun retrieveWeighted(
+        sections: List<Section>,
+        anchors: List<String>,
+        query: String,
+        budget: Int = 2500,
+        maxSections: Int = 5,
+    ): String {
+        if (sections.isEmpty() || (query.isBlank() && anchors.isEmpty())) return ""
+
+        val cleanAnchors = anchors.map { it.trim() }.filter { it.length >= 2 }.distinct()
+        val anchorSet = cleanAnchors.toSet()
 
         // 检索词切成 2 字以上的片段；单字噪声太大
         val terms = query
@@ -86,16 +137,30 @@ object Lore {
                     listOf(part) + (0..part.length - 2).map { part.substring(it, it + 2) }
                 }
             }
-            .filter { it.length >= 2 }
+            .filter { it.length >= 2 && it !in anchorSet }
             .distinct()
 
-        if (terms.isEmpty()) return ""
+        if (terms.isEmpty() && cleanAnchors.isEmpty()) return ""
 
         val scored = sections.map { s ->
             var score = 0
             val hay = s.searchable
+
+            // 1. 结构化锚点加权（章名/标题命中高权，正文最多计 4 次防长文刷分）
+            for (a in cleanAnchors) {
+                if (s.title.contains(a)) score += 6
+                if (s.chapter.contains(a)) score += 5
+                var idx = hay.indexOf(a)
+                var hits = 0
+                while (idx >= 0 && hits < 4) {
+                    hits++
+                    idx = hay.indexOf(a, idx + a.length)
+                }
+                score += hits * 2
+            }
+
+            // 2. 自由行动词打分
             for (t in terms) {
-                // 标题命中权重更高：标题就是一节的主题
                 if (s.title.contains(t)) score += 4
                 if (s.chapter.contains(t)) score += 2
                 var idx = hay.indexOf(t)

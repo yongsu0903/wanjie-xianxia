@@ -199,9 +199,22 @@ object NarrativeMemory {
      * - 优先走新版 3 层结构（阶段纪要 → 旧事一行摘要 → 最近 2 回合全文）
      * - 若只有旧存档 `compressed` / `recent`，则回退到旧结构。
      */
-    fun promptSection(mem: State): String {
+    /**
+     * 缓存友好前情前缀（只追加、极少回改）：阶段纪要 + 未归档的旧事一行摘要。
+     * 置于 user 消息最前、角色底档之后，可最大化命中服务端 KV Cache。
+     */
+    fun stablePrefixSection(mem: State): String {
         if (mem.turns.isEmpty()) {
-            return legacyPromptSection(mem)
+            if (mem.compressed.isEmpty()) return ""
+            return buildString {
+                appendLine("【往事】")
+                for (e in mem.compressed) {
+                    appendLine("· 第 ${e.fromTurn}–${e.toTurn} 回合：${e.summary}")
+                    if (e.keyFacts.isNotEmpty()) {
+                        appendLine("  要紧的：${e.keyFacts.joinToString("；")}")
+                    }
+                }
+            }.trim()
         }
         return buildString {
             if (mem.chapters.isNotEmpty()) {
@@ -212,36 +225,54 @@ object NarrativeMemory {
                 }
                 appendLine()
             }
-
             val split = (mem.turns.size - AI_FULL_TURNS).coerceAtLeast(0)
             val coveredTo = mem.chapters.maxOfOrNull { it.toStep } ?: 0
             val older = mem.turns.take(split).filter { it.step > coveredTo }
-            val recent = mem.turns.drop(split).filter { it.narration.isNotBlank() }
-
             if (older.isNotEmpty()) {
                 appendLine("【旧事摘要 · 每回合一行要点（只作前情，勿重演）】")
                 for (t in older) {
                     val l = lineOf(t)
                     if (l.isNotBlank()) appendLine("· $l")
                 }
-                appendLine()
-            }
-
-            if (recent.isNotEmpty()) {
-                appendLine("【最近 ${recent.size} 回合全文（必须从最后一回合落点往下写）】")
-                for (t in recent) {
-                    val head = buildString {
-                        append("第${t.step}回合")
-                        if (t.year > 0) append(" · 第${t.year}年${t.month}月")
-                        if (t.place.isNotBlank()) append(" · ${t.place}")
-                    }
-                    appendLine(head)
-                    if (t.input.isNotBlank()) appendLine("〔你〕${t.input}")
-                    appendLine(t.narration)
-                    appendLine()
-                }
             }
         }.trim()
+    }
+
+    /** 每回合滚动变化的近况全文（放在 user 消息易变尾部，不破坏前半段前缀缓存）。 */
+    fun volatileRecentSection(mem: State): String {
+        if (mem.turns.isEmpty()) {
+            if (mem.recent.isEmpty()) return ""
+            return buildString {
+                appendLine("【近况】（最近 ${mem.recent.size} 回合发生的事，逐字记录）")
+                mem.recent.forEach { t -> appendLine("· ${t.replace("\n", " ").take(400)}") }
+            }.trim()
+        }
+        val split = (mem.turns.size - AI_FULL_TURNS).coerceAtLeast(0)
+        val recent = mem.turns.drop(split).filter { it.narration.isNotBlank() }
+        if (recent.isEmpty()) return ""
+        return buildString {
+            appendLine("【最近 ${recent.size} 回合全文（必须从最后一回合落点往下写）】")
+            for (t in recent) {
+                val head = buildString {
+                    append("第${t.step}回合")
+                    if (t.year > 0) append(" · 第${t.year}年${t.month}月")
+                    if (t.place.isNotBlank()) append(" · ${t.place}")
+                }
+                appendLine(head)
+                if (t.input.isNotBlank()) appendLine("〔你〕${t.input}")
+                appendLine(t.narration)
+                appendLine()
+            }
+        }.trim()
+    }
+
+    fun promptSection(mem: State): String {
+        if (mem.turns.isEmpty()) {
+            return legacyPromptSection(mem)
+        }
+        return listOf(stablePrefixSection(mem), volatileRecentSection(mem))
+            .filter { it.isNotEmpty() }
+            .joinToString("\n\n")
     }
 
     /**

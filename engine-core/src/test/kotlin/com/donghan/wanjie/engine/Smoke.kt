@@ -492,6 +492,290 @@ fun main() {
         line("    ${Lifespan.CAP_BY_TIER.size} 个境界：上限递增 · 成本递增 · 成功率递减且有下限")
     }
 
+    // ── 十二 · 战斗符号 / AiTurn 同步 / Lore 锚点 / 三轮大比 / 宿敌 ────
+    line("\n[12] 引擎暗伤修复、Lore 锚点检索、三轮宗门大比与动态宿敌")
+    run {
+        // 1. Combat 战败死亡率符号：输给高 3 境强敌死亡率应显著高于输给同阶/弱者
+        val baseSt = Timeline.startNewGame(
+            gameId = "g-combat-sign", name = "陆尘", title = "",
+            origin = CharacterGen.Origin.PEASANT, path = CharacterGen.Path.SWORD,
+            root = CharacterGen.SpiritRoot(2, "金灵根", "", intArrayOf(4, 0, 0, 0, 0)),
+            wisdomScore = 10,
+        ).copy(tier = 3, qi = 100, spiritStones = 100)
+        val strongRng = Rng(1001L)
+        val weakRng = Rng(1001L)
+        val strongDeaths = (0 until 2000).count {
+            Combat.resolve(baseSt, Combat.Report("老怪", enemyRealm = 6, outcome = "lose"), strongRng).death
+        }
+        val weakDeaths = (0 until 2000).count {
+            Combat.resolve(baseSt, Combat.Report("散修", enemyRealm = 0, outcome = "lose"), weakRng).death
+        }
+        check(strongDeaths > weakDeaths * 3) {
+            "战败死亡率符号异常：输给强敌死 $strongDeaths 次，输给弱者死 $weakDeaths 次"
+        }
+
+        // 2. ContentCatalog 扩写与 AiTurn 动态白名单单一事实源
+        checkEq(ContentCatalog.ARTIFACTS.size, 10, "法宝图谱总数")
+        checkEq(ContentCatalog.NPCS.size, 11, "NPC 总数")
+        val sysPrompt = AiTurn.systemPrompt()
+        for (npc in ContentCatalog.NPCS) {
+            check(sysPrompt.contains(npc.id)) { "AiTurn.systemPrompt 缺少 NPC 白名单：${npc.id}" }
+        }
+        for (item in ContentCatalog.ITEMS) {
+            check(sysPrompt.contains(item.id)) { "AiTurn.systemPrompt 缺少物品白名单：${item.id}" }
+        }
+
+        // 3. AiTurn.applyWithNotes 同步丹毒代谢、突破落账、大事件与宿敌
+        val aiSt = baseSt.copy(tier = 0, qi = RealmCatalog.breakthroughCost(0), pillToxicity = 30, elapsedDays = 400)
+        val (afterAi, _) = AiTurn.applyWithNotes(
+            aiSt,
+            AiTurn.Changes(days = 50, breakthrough = true),
+        )
+        check(afterAi.pillToxicity < 30) { "AiTurn 推进 50 天后丹毒未自然代谢：${afterAi.pillToxicity}" }
+        check(afterAi.activeWorldEvent.isNotEmpty()) { "AiTurn 推进过 1 年后未触发九州周期大事件" }
+        check(afterAi.nemesis != null) { "AiTurn 推进过半年后未生成动态宿敌" }
+
+        // 4. Lore.retrieveForState 结构化锚点优先于普通词
+        val mockSections = listOf(
+            Lore.Section("第 39 章 · 炼虚：身外身", "分身与借物", "炼虚修士可将一缕神识寄于剑上。"),
+            Lore.Section("第 14 章 · 散修与坊市", "杂谈", "坊市里人人都在谈论修仙与灵石。"),
+        )
+        val lxState = baseSt.copy(tier = 5)
+        val pickedLore = Lore.retrieveForState(mockSections, lxState, "在街上随便逛逛", maxSections = 1)
+        check(pickedLore.contains("炼虚")) { "Lore.retrieveForState 未优先命中当前境界（炼虚）设定：$pickedLore" }
+
+        // 5. 三轮宗门大比与宿敌约战/生死道争
+        var tourneySt = baseSt.copy(
+            tier = 4,
+            activeWorldEvent = "sect_tournament",
+            worldEventExpireDays = 9999,
+            worldEventDone = false,
+            tournamentRound = 0,
+            nemesis = Nemesis("沈石", "不照剑客", "body", "qingming", tier = 2, rivalry = 65),
+        )
+        val r1 = PanelActions.dispatch(tourneySt, "world:event:tournament")
+        check(r1 is PanelActions.Result.Ok) { "大比第 1 轮应成功执行：$r1" }
+        tourneySt = (r1 as PanelActions.Result.Ok).state
+        check(tourneySt.tournamentRound >= 1) { "大比轮次未推进：${tourneySt.tournamentRound}" }
+
+        val sparRes = PanelActions.dispatch(tourneySt, "nemesis:spar")
+        check(sparRes is PanelActions.Result.Ok) { "约战宿敌应成功执行：$sparRes" }
+        val afterSpar = (sparRes as PanelActions.Result.Ok).state
+        check((afterSpar.nemesis?.encounters ?: 0) >= 1) { "约战宿敌后交锋次数未增加" }
+
+        val duelRes = PanelActions.dispatch(afterSpar, "nemesis:duel")
+        check(duelRes is PanelActions.Result.Ok) { "生死道争应成功执行：$duelRes" }
+        line("    Combat 符号 · 动态白名单 · AiTurn 同步 · Lore 锚点 · 三轮大比 · 宿敌 全过")
+    }
+
+    // ── 十三 · 小层推进 / 突破时间单调与保底 / 主动冲关 / API 容错 ────
+    line("\n[13] 小层推进、突破时间不倒流、失败扣修为与保底、API 叙事容错")
+    run {
+        // 1. 小层随修为自动推进（一层 -> 二层 -> 三层）
+        checkEq(RealmCatalog.sublevelForProgress(0, 0), 0, "0% 修为应为一层")
+        checkEq(RealmCatalog.sublevelForProgress(40, 0), 1, "40% 修为应为二层")
+        checkEq(RealmCatalog.sublevelForProgress(75, 0), 2, "75% 修为应为三层")
+
+        // 2. 突破成功不倒扣 elapsedDays（年份/年龄单调递增），且剩余寿元准确抬升
+        var st = Timeline.startNewGame(
+            gameId = "g-bt-mono", name = "周明", title = "",
+            origin = CharacterGen.Origin.PEASANT, path = CharacterGen.Path.SPIRIT,
+            root = CharacterGen.SpiritRoot(1, "木灵根", "", intArrayOf(0, 4, 0, 0, 0)),
+            wisdomScore = 15,
+        ).copy(elapsedDays = 10 * Lifespan.DAYS_PER_YEAR, qi = RealmCatalog.breakthroughCost(0))
+        val daysBefore = st.elapsedDays
+        val leftBefore = st.lifespanLeftDays
+        var btOk = false
+        for (i in 0 until 20) {
+            val res = PanelActions.dispatch(st, "cultivate:breakthrough")
+            check(res is PanelActions.Result.Ok) { "主动冲关应被接受：$res" }
+            val next = (res as PanelActions.Result.Ok).state
+            check(next.elapsedDays > daysBefore) { "冲关后 elapsedDays 不得倒流：$daysBefore -> ${next.elapsedDays}" }
+            if (next.tier == 1) {
+                check(next.lifespanLeftDays > leftBefore + 70 * Lifespan.DAYS_PER_YEAR) {
+                    "突破筑基后剩余寿元应净增约 80 年"
+                }
+                checkEq(next.breakthroughPity, 0.0, "突破成功后破境心得应清零")
+                btOk = true
+                break
+            } else {
+                // 失败必扣修为且累积心得
+                check(next.qi < RealmCatalog.breakthroughCost(0)) { "突破失败必须扣除部分修为" }
+                check(next.breakthroughPity > st.breakthroughPity) { "突破失败应增加破境心得" }
+                st = next.copy(qi = RealmCatalog.breakthroughCost(0))
+            }
+        }
+        check(btOk) { "20 次主动冲关应成功一次" }
+
+        // 3. 续命丹延寿走 bonusLifespanDays，不倒扣 elapsedDays
+        val pillSt = st.copy(elapsedDays = 30 * Lifespan.DAYS_PER_YEAR).withItemDelta("xuming_dan", 1)
+        val pillRes = PanelActions.consumePill(pillSt, "xuming_dan") as PanelActions.Result.Ok
+        checkEq(pillRes.state.elapsedDays, pillSt.elapsedDays, "续命丹不应倒扣 elapsedDays")
+        checkEq(pillRes.state.bonusLifespanDays, 3 * Lifespan.DAYS_PER_YEAR, "续命丹应增加 3 年 bonusLifespanDays")
+
+        // 4. AiTurn.parse 容错修复（未转义换行 + 截断闭合 + 极端截断提取正文）
+        val brokenJson = "{\"narrative\": \"剑气破空\n松针齐断。\", \"state_changes\": {\"days\": 5"
+        val parsedBroken = AiTurn.parse(brokenJson)
+        check(parsedBroken != null && parsedBroken.narrative.contains("剑气破空")) {
+            "AiTurn.parse 应能修复截断/含裸换行的 JSON"
+        }
+
+        // 5. XianAi 思考模型识别与分档 max_tokens + actPrompt 注入前情与设定
+        check(XianAi.isReasoningModel("deepseek-reasoner")) { "应识别 deepseek-reasoner" }
+        check(!XianAi.isReasoningModel("deepseek-chat")) { "不应把 deepseek-chat 误判为推理模型" }
+        checkEq(XianAi.maxTokensFor(XianAi.Config(narrativeLength = "low", model = "deepseek-chat")), 2048, "低档 max_tokens")
+        checkEq(XianAi.maxTokensFor(XianAi.Config(narrativeLength = "low", model = "deepseek-reasoner")), 8192, "推理模型 max_tokens")
+        val actP = XianAi.actPrompt(st, st, emptyList(), "闭关", lore = "测试背景设定", writingStyle = "jianxia")
+        check(actP.contains("测试背景设定") && actP.contains("快意剑侠")) { "actPrompt 应包含背景设定与文风尾钉" }
+        line("    小层推进 · 历法单调 · 失败扣修为与保底 · 续命丹独立延寿 · JSON 容错 · 推理模型适配 全过")
+    }
+
+    // ── 十四 · 出身差异 / 坊市买卖 / 叛出宗门 / 心魔 / 身外化身 / 飞升终局 ──
+    line("\n[14] 出身差异化、坊市直接买卖、叛出宗门、心魔机制、身外化身与飞升终局")
+    run {
+        // 1. 出身开局差异化（applyOriginPerks = true）
+        val merchantSt = Timeline.startNewGame(
+            gameId = "g-origin", name = "钱通", title = "",
+            origin = CharacterGen.Origin.MERCHANT, path = CharacterGen.Path.DEMON,
+            root = CharacterGen.SpiritRoot(2, "火灵根", "", intArrayOf(0, 0, 0, 4, 0)),
+            wisdomScore = 10, applyOriginPerks = true,
+        )
+        checkEq(merchantSt.spiritStones, 60, "商贾之子开局灵石")
+        checkEq(merchantSt.countOf("juqi_dan"), 1, "商贾之子开局聚气丹")
+        checkEq(merchantSt.affinityOf("zhaozhanggui"), 10, "商贾之子初识赵掌柜")
+
+        // 2. 坊市直接买卖（洛水坊市买入比玄冰原便宜、卖出比玄冰原贵）
+        val luoshui = ContentCatalog.regionOf("luoshui")
+        val xuanbing = ContentCatalog.regionOf("xuanbing")
+        check(ContentCatalog.buyPrice("juqi_dan", luoshui) < ContentCatalog.buyPrice("juqi_dan", xuanbing)) {
+            "洛水坊市买入价应低于玄冰原"
+        }
+        check(ContentCatalog.sellPrice("xuantie", luoshui) > ContentCatalog.sellPrice("xuantie", xuanbing)) {
+            "洛水坊市卖出价应高于玄冰原"
+        }
+        val bought = (PanelActions.dispatch(merchantSt.copy(locationId = "luoshui"), "market:buy:lingcao") as PanelActions.Result.Ok).state
+        checkEq(bought.countOf("lingcao"), 1, "坊市买入灵草")
+        val sold = (PanelActions.dispatch(bought, "market:sell:lingcao") as PanelActions.Result.Ok).state
+        checkEq(sold.countOf("lingcao"), 0, "坊市卖出灵草")
+
+        // 3. 魔道心魔、叛出宗门与正派拒收
+        val (afterDemonRetreat, _) = Timeline.advance(merchantSt, ActionResolver.Kind.RETREAT)
+        check(afterDemonRetreat.innerDemon >= 6) { "魔道闭关应滋生心魔" }
+        val joined = (PanelActions.joinSect(merchantSt.copy(innerDemon = 0), "taixu") as PanelActions.Result.Ok).state
+        val left = (PanelActions.dispatch(joined, "sect:leave") as PanelActions.Result.Ok).state
+        checkEq(left.sectId, "", "叛出宗门后应为散修")
+        check(PanelActions.joinSect(left, "taixu") is PanelActions.Result.Rejected) { "叛出宗门不可重投" }
+        check(PanelActions.joinSect(merchantSt.copy(innerDemon = 70), "wujiu") is PanelActions.Result.Rejected) {
+            "心魔深重应被正道宗门拒收"
+        }
+
+        // 4. 炼虚以上凝练身外化身 & 替主挡战死
+        val lx = merchantSt.copy(tier = 5, spiritStones = 500)
+            .withItemDelta("xuantie", 4).withItemDelta("shougu", 3)
+        val withAv = (PanelActions.dispatch(lx, "cultivate:avatar") as PanelActions.Result.Ok).state
+        checkEq(withAv.hasAvatar, true, "炼虚应可凝练身外化身")
+        val survived = Combat.apply(withAv, Combat.Consequence(hurt = true, death = true, summary = "险死"))
+        check(!survived.dead && !survived.hasAvatar && survived.injured) {
+            "身外化身应在战死时碎裂替主保命"
+        }
+
+        // 5. 仙人期三选一终局与飞升道果轮回遗泽
+        val immortal = merchantSt.copy(tier = RealmCatalog.maxTier)
+        val ended = (PanelActions.dispatch(immortal, "ending:gate") as PanelActions.Result.Ok).state
+        check(ended.dead && ended.ending == "gate") { "仙人期应可选择终局并完结本世" }
+        val legacy = Timeline.buildReincarnationLegacy(ended)
+        checkEq(legacy.inheritedScrolls, 3, "飞升终局轮回遗泽应赠 3 卷残篇")
+        check(legacy.note.contains("叩万界之门")) { "遗泽说明应记载终局抉择" }
+        line("    出身差异 · 坊市买卖 · 叛出宗门 · 心魔正邪 · 身外化身 · 飞升终局 全过")
+    }
+
+    // ── 十五 · API 上下文缓存前缀稳定与 usage 命中率解析 ────────────
+    line("\n[15] API 上下文缓存前缀稳定、中转站 cache_control 与 usage 解析")
+    run {
+        val base = Timeline.startNewGame(
+            gameId = "g-cache", name = "沈砚", title = "",
+            origin = CharacterGen.Origin.PEASANT, path = CharacterGen.Path.SWORD,
+            root = CharacterGen.SpiritRoot(1, "金灵根", "", intArrayOf(4, 0, 0, 0, 0)),
+            wisdomScore = 12,
+        )
+        // 连续 4 回合后，turnPrompt 应以固定【角色】开头且【旧事摘要】位于【最近 N 回合全文】之前
+        var s = base
+        repeat(4) { idx ->
+            s = s.copy(
+                turn = idx + 1,
+                memory = s.memory.appendTurn(idx + 1, 0, 1, "青牛村", "行动$idx", "第${idx + 1}回合剧情原文。"),
+            )
+        }
+        val tp = AiTurn.turnPrompt(s, "去坊市看看")
+        check(tp.startsWith("【角色】")) { "turnPrompt 应以整局不变的【角色】打头以最大化 KV Cache 命中" }
+        val idxOlder = tp.indexOf("【旧事摘要")
+        val idxRecent = tp.indexOf("【最近 ")
+        check(idxOlder in 1 until idxRecent) { "只追加的【旧事摘要】必须排在滚动的【最近全文】之前：$idxOlder vs $idxRecent" }
+
+        // 解析 DeepSeek / OpenAI / Anthropic 三种格式的缓存命中统计
+        val ds = XianAi.parseUsageCacheStats("""{"usage":{"prompt_tokens":2000,"prompt_cache_hit_tokens":1600}}""")
+        checkEq(ds?.hitRatePct, 80, "DeepSeek 缓存命中率")
+        val oai = XianAi.parseUsageCacheStats("""{"usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":750}}}""")
+        checkEq(oai?.hitRatePct, 75, "OpenAI/New-API 缓存命中率")
+        val ant = XianAi.parseUsageCacheStats("""{"usage":{"input_tokens":1000,"cache_read_input_tokens":900}}""")
+        checkEq(ant?.hitRatePct, 90, "Anthropic 缓存命中率")
+
+        check(XianAi.shouldUseCacheControl(XianAi.Config(model = "claude-3-5-sonnet"))) { "Claude 模型应自动开启显式 cache_control" }
+        check(!XianAi.shouldUseCacheControl(XianAi.Config(model = "deepseek-chat"))) { "DeepSeek 默认走自动前缀缓存" }
+        line("    前缀排序 · DeepSeek/OpenAI/Anthropic 缓存命中率解析 · cache_control 判定 全过")
+    }
+
+    // ── 十六 · 玄曜星穹布局几何 / 九州星轨舆图 / 双列按钮 / 状态角标 ──
+    line("\n[16] 玄曜星穹四大入口布局、九州星轨舆图、双列按钮与面板角标")
+    run {
+        for (panel in listOf(-1, PanelContent.PANEL_CAVE, PanelContent.PANEL_WORLD)) {
+            val cr = PortraitLayout.computeCelestial(640f, 1280f, 2f, safeTop = 48f, safeBottom = 32f, selectedPanel = panel)
+            check(cr.content.height > 100f) { "panel=$panel 内容区高度异常：${cr.content.height}" }
+            check(!cr.topBar.overlaps(cr.content)) { "panel=$panel 顶栏与内容区重叠" }
+            check(!cr.bottomNav.overlaps(cr.content)) { "panel=$panel 底栏与内容区重叠" }
+            checkEq(cr.navCells.size, 5, "底栏应恒为 5 格")
+            if (panel == -1) {
+                check(!cr.stageBox.overlaps(cr.content)) { "主舞台与下方叙事区重叠" }
+                check(!cr.actionBar.overlaps(cr.bottomNav)) { "行动条与底栏重叠" }
+            }
+        }
+
+        val mockActions = listOf(
+            PanelContent.Action("cultivate:breakthrough", "冲关", "成率85%", true),
+            PanelContent.Action("market:buy:lingcao", "买灵草", "12灵石", true),
+            PanelContent.Action("market:buy:xuantie", "买玄铁", "25灵石", true),
+            PanelContent.Action("market:sell:lingcao", "卖灵草", "8灵石", true),
+        )
+        val (cells, endY) = PortraitLayout.layoutPanelButtons(mockActions, 32f, 608f, 100f, 2f)
+        checkEq(cells.size, 4, "双列按钮产出数量")
+        check(cells[0].fullWidth && !cells[1].fullWidth && !cells[2].fullWidth) { "主动作应全宽、短操作应双列" }
+        check(endY > 100f) { "按钮排布应推进纵坐标" }
+        for (i in cells.indices) {
+            check(cells[i].box.left >= 31.5f && cells[i].box.right <= 608.5f) { "按钮 $i 越出左右边界" }
+            for (j in i + 1 until cells.size) {
+                check(!cells[i].box.overlaps(cells[j].box)) { "按钮 $i 与 $j 重叠" }
+            }
+        }
+
+        val mapBox = PortraitLayout.Box(20f, 100f, 620f, 500f)
+        val nodes = PortraitLayout.worldMapNodes(mapBox, 2f)
+        checkEq(nodes.size, ContentCatalog.REGIONS.size, "舆图节点数应等于州域数")
+        for (n in nodes) {
+            check(mapBox.contains(n.cx, n.cy)) { "节点 ${n.regionId} 超出舆图边界" }
+        }
+
+        val fullQiSt = Timeline.startNewGame(
+            gameId = "g-badge", name = "测试", title = "",
+            origin = CharacterGen.Origin.PEASANT, path = CharacterGen.Path.SWORD,
+            root = CharacterGen.SpiritRoot(1, "金灵根", "", intArrayOf(4, 0, 0, 0, 0)),
+            wisdomScore = 12,
+        ).copy(qi = RealmCatalog.breakthroughCost(0), activeWorldEvent = "auction", worldEventDone = false)
+        checkEq(PanelContent.panelBadge(PanelContent.PANEL_CAVE, fullQiSt), PanelContent.BadgeTone.GOLD, "修为满洞府应亮金点")
+        checkEq(PanelContent.categoryBadge(0, fullQiSt), PanelContent.BadgeTone.GOLD, "修行大类应聚合洞府金点")
+        checkEq(PanelContent.categoryBadge(3, fullQiSt), PanelContent.BadgeTone.JADE, "九州大类应聚合盛会玉点")
+        line("    星穹几何 · 双列网格 · 九州星轨舆图 · 四大类角标 全过")
+    }
+
     // 创角流程与界面布局（分域独立文件 SmokeCreation.kt，这里只占一行调用）
     runCreationAndLayoutChecks(
         line = { line(it) },

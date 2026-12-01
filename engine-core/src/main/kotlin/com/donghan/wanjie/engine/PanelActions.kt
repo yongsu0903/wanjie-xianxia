@@ -33,6 +33,12 @@ object PanelActions {
      */
     fun dispatch(state: RunState, id: String): Result = when {
         id == "cave:upgrade" -> upgradeCave(state)
+        id == "cultivate:breakthrough" -> attemptBreakthrough(state)
+        id == "cultivate:avatar" -> forgeAvatar(state)
+        id.startsWith("ending:") -> chooseEnding(state, id.removePrefix("ending:"))
+        id.startsWith("market:buy:") -> buyMarketItem(state, id.removePrefix("market:buy:"))
+        id.startsWith("market:sell:") -> sellMarketItem(state, id.removePrefix("market:sell:"))
+        id == "sect:leave" -> leaveSect(state)
         id.startsWith("pill:") -> consumePill(state, id.removePrefix("pill:"))
         id == "alchemy:furnace" -> upgradeFurnace(state)
         id.startsWith("alchemy:brew:") -> brewPill(state, id.removePrefix("alchemy:brew:"))
@@ -50,6 +56,8 @@ object PanelActions {
         id.startsWith("social:gift:") -> giftNpc(state, id.removePrefix("social:gift:"))
         id.startsWith("social:spar:") -> sparNpc(state, id.removePrefix("social:spar:"))
         id.startsWith("social:favor:") -> claimNpcFavor(state, id.removePrefix("social:favor:"))
+        id == "nemesis:spar" -> sparNemesis(state)
+        id == "nemesis:duel" -> duelNemesis(state)
         id.startsWith("world:event:") -> participateWorldEvent(state, id.removePrefix("world:event:"))
         else -> Result.Rejected("未知的操作：$id")
     }
@@ -184,14 +192,14 @@ object PanelActions {
 
         if (item.qiPercent > 0.0) {
             val gain = (state.breakthroughCost * item.qiPercent).toInt().coerceAtLeast(1)
-            next = next.copy(qi = next.qi + gain)
+            next = next.copy(qi = next.qi + gain).withSyncedSublevel()
             parts += "修为 +$gain"
         }
         if (item.lifeDays > 0) {
             next = next.copy(
-                elapsedDays = (next.elapsedDays - item.lifeDays).coerceAtLeast(0),
+                bonusLifespanDays = next.bonusLifespanDays + item.lifeDays,
             )
-            parts += "寿元 +${item.lifeDays / Lifespan.DAYS_PER_YEAR} 年"
+            parts += "寿元上限 +${item.lifeDays / Lifespan.DAYS_PER_YEAR} 年"
         }
         if (item.healInjury && next.injured) {
             next = next.copy(injured = false)
@@ -486,6 +494,12 @@ object PanelActions {
         if (state.sect != null) {
             return Result.Rejected("你已身在${state.sect!!.name}。先想清楚要不要背出师门。")
         }
+        if (sect.id in state.exiledSects) {
+            return Result.Rejected("你曾背出${sect.name}，山门再不纳你。")
+        }
+        if (sect.id in ContentCatalog.RIGHTEOUS_SECTS && state.innerDemon >= 60) {
+            return Result.Rejected("你心魔深重（${state.innerDemon}），${sect.name}护山大阵将你拒之门外。")
+        }
         if (state.tier < sect.reqTier) {
             return Result.Rejected("境界不足：${sect.name}只收${RealmCatalog.nameOf(sect.reqTier)}以上。")
         }
@@ -626,6 +640,7 @@ object PanelActions {
         val next = deductCosts(state, stones = SOCIAL_SPAR_STONES)
             .withAffinityDelta(npcId, 4)
             .copy(qi = state.qi + qiGain)
+            .withSyncedSublevel()
         return Result.Ok(next, "与${npc.name}论道拆招，修为 +$qiGain，好感增至 ${next.affinityOf(npcId)}。")
     }
 
@@ -677,29 +692,94 @@ object PanelActions {
             }
             "tournament" -> {
                 if (ev.id != "sect_tournament") return Result.Rejected("眼下不是宗门大比。")
+                val round = state.tournamentRound.coerceIn(0, 2)
                 val rng = Rng(state.rngState)
-                val profile = ActionResolver.combatProfile(state)
-                val winRate = (0.45 + state.tier * 0.12 + profile.hurtReducePct * 0.006 - if (state.injured) 0.15 else 0.0)
-                    .coerceIn(0.20, 0.92)
+                val nem = state.nemesis?.takeIf { !it.dead }
+                val opponentTier = when (round) {
+                    0 -> (state.tier - 1).coerceAtLeast(0)
+                    1 -> state.tier
+                    else -> nem?.tier ?: (state.tier + 1).coerceAtMost(RealmCatalog.maxTier - 1)
+                }
+                val roundTitle = when (round) {
+                    0 -> "第一轮·外门筛"
+                    1 -> "第二轮·内门抽签"
+                    else -> "第三轮·上阶魁首战"
+                }
+                val opponentLabel = when {
+                    round == 2 && nem != null -> "宿敌「${nem.name}」（${RealmCatalog.nameOf(nem.tier)}）"
+                    round == 0 -> "外门悍将（${RealmCatalog.nameOf(opponentTier)}）"
+                    round == 1 -> "内门亲传（${RealmCatalog.nameOf(opponentTier)}）"
+                    else -> "上阶守擂客（${RealmCatalog.nameOf(opponentTier)}）"
+                }
+                val winRate = Combat.winChanceFor(state, opponentTier)
                 val won = rng.nextDouble() < winRate
+
                 if (won) {
+                    val stonesGain = when (round) {
+                        0 -> 30
+                        1 -> 60
+                        else -> 120
+                    }
+                    val contribGain = when (round) {
+                        0 -> 8
+                        1 -> 15
+                        else -> 30
+                    }
+                    val finished = round >= 2
                     var next = state.copy(
-                        spiritStones = state.spiritStones + 80,
-                        sectContribution = if (state.sect != null) state.sectContribution + 25 else state.sectContribution,
-                        worldEventDone = true,
+                        spiritStones = state.spiritStones + stonesGain,
+                        sectContribution = if (state.sect != null) state.sectContribution + contribGain else state.sectContribution,
+                        tournamentRound = round + 1,
+                        tournamentWins = state.tournamentWins + 1,
+                        worldEventDone = finished,
                         rngState = rng.state,
-                    ).withItemDelta("juqi_dan", 1)
-                    val sectMsg = if (state.sect != null) "、宗门贡献 +25" else ""
-                    Result.Ok(next, "宗门大比连胜三场！获灵石 80、聚气丹×1$sectMsg。")
+                    )
+                    val extraItemMsg = when (round) {
+                        1 -> {
+                            next = next.withItemDelta("juqi_dan", 1)
+                            "、聚气丹×1"
+                        }
+                        2 -> {
+                            next = next.withItemDelta("pozhang_dan", 1)
+                            "、破障丹×1"
+                        }
+                        else -> ""
+                    }
+                    if (round == 2 && nem != null) {
+                        next = next.copy(
+                            nemesis = nem.copy(
+                                rivalry = (nem.rivalry + 15).coerceAtMost(100),
+                                encounters = nem.encounters + 1,
+                                playerWins = nem.playerWins + 1,
+                            ),
+                        )
+                    }
+                    val sectMsg = if (state.sect != null) "、宗门贡献 +$contribGain" else ""
+                    val tail = if (finished) "力压群雄登临上阶！" else "晋级下一轮（可先调息换器再战）。"
+                    Result.Ok(next, "$roundTitle 击败$opponentLabel！获灵石 $stonesGain$extraItemMsg$sectMsg。$tail")
                 } else {
-                    val qiGain = (state.breakthroughCost * 0.08).toInt().coerceAtLeast(4)
-                    val next = state.copy(
+                    val qiGain = (state.breakthroughCost * (0.06 + round * 0.03)).toInt().coerceAtLeast(4)
+                    val stonesGain = 10 + round * 10
+                    val hurt = round >= 2
+                    var next = state.copy(
                         qi = state.qi + qiGain,
-                        spiritStones = state.spiritStones + 20,
+                        spiritStones = state.spiritStones + stonesGain,
+                        injured = state.injured || hurt,
+                        tournamentRound = 3,
                         worldEventDone = true,
                         rngState = rng.state,
                     )
-                    Result.Ok(next, "宗门大比虽止步中途，却摸清了各家路数（修为 +$qiGain、灵石 20）。")
+                    if (round == 2 && nem != null) {
+                        next = next.copy(
+                            nemesis = nem.copy(
+                                rivalry = (nem.rivalry + 10).coerceAtMost(100),
+                                encounters = nem.encounters + 1,
+                                nemesisWins = nem.nemesisWins + 1,
+                            ),
+                        )
+                    }
+                    val hurtTag = if (hurt) "、带伤下台" else ""
+                    Result.Ok(next, "$roundTitle 负于$opponentLabel，止步本届大比（修为 +$qiGain、灵石 $stonesGain$hurtTag）。")
                 }
             }
             "secret_realm" -> {
@@ -730,5 +810,226 @@ object PanelActions {
             }
             else -> Result.Rejected("未知的盛会抉择。")
         }
+    }
+
+    // ── 道途宿敌（约战 / 生死道争）───────────────────────────────────
+
+    const val NEMESIS_DUEL_RIVALRY = 60
+
+    /** 约战宿敌（点到即止，不致死；胜负均累积恩怨，供大比与生死局铺垫）。 */
+    fun sparNemesis(state: RunState): Result {
+        checkAlive(state, "道途已断")?.let { return it }
+        val nem = state.nemesis ?: return Result.Rejected("你眼下尚无宿敌。")
+        if (nem.dead) return Result.Rejected("宿敌${nem.name}已陨落，旧怨已了。")
+        val rng = Rng(state.rngState)
+        val won = rng.nextDouble() < Combat.winChanceFor(state, nem.tier)
+        return if (won) {
+            val qiGain = (state.breakthroughCost * 0.10).toInt().coerceAtLeast(6)
+            val stonesGain = 25 + nem.tier * 15
+            val nextNem = nem.copy(
+                rivalry = (nem.rivalry + 12).coerceAtMost(100),
+                encounters = nem.encounters + 1,
+                playerWins = nem.playerWins + 1,
+            )
+            val next = state.copy(
+                qi = (state.qi + qiGain).coerceAtMost(state.breakthroughCost),
+                spiritStones = state.spiritStones + stonesGain,
+                nemesis = nextNem,
+                rngState = rng.state,
+            ).withSyncedSublevel()
+            Result.Ok(next, "与宿敌${nem.name}交锋胜出！修为 +$qiGain、灵石 +$stonesGain（恩怨 ${nextNem.rivalry}）。")
+        } else {
+            val qiLoss = (state.qi * 0.12).toInt()
+            val nextNem = nem.copy(
+                rivalry = (nem.rivalry + 8).coerceAtMost(100),
+                encounters = nem.encounters + 1,
+                nemesisWins = nem.nemesisWins + 1,
+            )
+            val next = state.copy(
+                qi = (state.qi - qiLoss).coerceAtLeast(0),
+                injured = true,
+                nemesis = nextNem,
+                rngState = rng.state,
+            )
+            Result.Ok(next, "不敌宿敌${nem.name}，修为 −$qiLoss 并受内伤（恩怨 ${nextNem.rivalry}）。")
+        }
+    }
+
+    /** 生死道争（需恩怨 ≥ 60）：胜则斩杀宿敌得厚赏；负则走完整 Combat 败北结算，有陨落风险。 */
+    fun duelNemesis(state: RunState): Result {
+        checkAlive(state, "尘缘已了")?.let { return it }
+        val nem = state.nemesis ?: return Result.Rejected("你眼下尚无宿敌。")
+        if (nem.dead) return Result.Rejected("宿敌${nem.name}早已身死道消。")
+        if (nem.rivalry < NEMESIS_DUEL_RIVALRY) {
+            return Result.Rejected("恩怨未至死局：需恩怨 $NEMESIS_DUEL_RIVALRY，现有 ${nem.rivalry}。")
+        }
+        val rng = Rng(state.rngState)
+        val report = Combat.arbitrateOutcome(
+            state,
+            Combat.Report(enemy = nem.name, enemyRealm = nem.tier, outcome = "fought"),
+            rng,
+        )
+        val c = Combat.resolve(state, report, rng)
+        var next = Combat.apply(state, c).copy(rngState = rng.state)
+        return if (report.outcome == "win") {
+            val killed = nem.copy(
+                rivalry = 100,
+                encounters = nem.encounters + 1,
+                playerWins = nem.playerWins + 1,
+                dead = true,
+            )
+            next = next
+                .copy(nemesis = killed)
+                .withItemDelta("canjuan", 2)
+                .withItemDelta("pozhang_dan", 1)
+            Result.Ok(next, "生死道争斩杀宿敌${nem.name}！${c.summary}，另夺残卷×2、破障丹×1。")
+        } else {
+            val nextNem = nem.copy(
+                rivalry = (nem.rivalry + 10).coerceAtMost(100),
+                encounters = nem.encounters + 1,
+                nemesisWins = nem.nemesisWins + 1,
+            )
+            next = next.copy(nemesis = nextNem)
+            Result.Ok(next, "生死道争败于宿敌${nem.name}！${c.summary}。")
+        }
+    }
+
+    // ── 主动冲关破境（无需白耗数年闭关）──────────────────────────────
+
+    /** 修为已满时主动冲关破境：耗时 15 日（练气）或 30 日（筑基以上渡劫），成败走 [Timeline.applyBreakthrough]。 */
+    fun attemptBreakthrough(state: RunState): Result {
+        checkAlive(state, "已无从破境")?.let { return it }
+        if (state.tier >= RealmCatalog.maxTier) {
+            return Result.Rejected("你已登临绝顶，无境可破。")
+        }
+        if (state.qi < state.breakthroughCost) {
+            return Result.Rejected("修为尚浅：需 ${state.breakthroughCost}，现有 ${state.qi}。")
+        }
+        val days = if (state.tier >= 1) Lifespan.DAYS_ONE_MONTH else Lifespan.DAYS_HALF_MONTH
+        var next = state.copy(
+            elapsedDays = state.elapsedDays + days,
+            turn = state.turn + 1,
+        ).withToxicityDelta(-4)
+        val stipend = stipend(next, days)
+        if (stipend > 0) next = next.copy(spiritStones = next.spiritStones + stipend)
+
+        val (afterBt, btRes, btLines) = Timeline.applyBreakthrough(next)
+        next = afterBt
+        val extra = btLines.toMutableList()
+        val (afterEv, evEntry) = Timeline.syncWorldEvent(next)
+        next = afterEv
+        if (evEntry != null) extra += evEntry
+        val (afterNem, nemEntry) = Timeline.syncNemesis(next)
+        next = afterNem
+        if (nemEntry != null) extra += nemEntry
+        if (Lifespan.isDead(next.elapsedDays, next.tier, next.bonusLifespanDays)) {
+            next = next.copy(dead = true)
+            extra += Timeline.entry(next, "寿元耗尽，你于冲关之际坐化。", ChronicleEntry.KIND_DEATH)
+        }
+        next = next.copy(history = (next.history + extra).takeLast(Timeline.HISTORY_LIMIT))
+        val msg = btLines.firstOrNull()?.text ?: btRes.narrative
+        return Result.Ok(next, msg)
+    }
+
+    // ── 叛出宗门 ────────────────────────────────────────────────────
+
+    /** 背出师门：清空贡献、记入叛出宗门名录、滋生心魔 +10，此后可改投他派。 */
+    fun leaveSect(state: RunState): Result {
+        checkAlive(state, "已无师门可背")?.let { return it }
+        val sect = state.sect ?: return Result.Rejected("你本就是散修。")
+        val next = state.copy(
+            sectId = "",
+            sectContribution = 0,
+            exiledSects = (state.exiledSects + sect.id).distinct(),
+        ).withInnerDemonDelta(10)
+        val entry = Timeline.entry(next, "你掷下身份玉牌，背出${sect.name}重归散修（心魔 +10）。", ChronicleEntry.KIND_EVENT)
+        return Result.Ok(
+            next.copy(history = (next.history + entry).takeLast(Timeline.HISTORY_LIMIT)),
+            "你已背出${sect.name}，过往贡献尽数作废，心魔 +10。",
+        )
+    }
+
+    // ── 坊市直接买卖（受当前州域商路影响）────────────────────────────
+
+    fun buyMarketItem(state: RunState, itemId: String): Result {
+        checkAlive(state, "尘世之物已无用")?.let { return it }
+        if (itemId !in ContentCatalog.MARKET_BUY_ITEMS) {
+            return Result.Rejected("坊市眼下不卖此物。")
+        }
+        val item = ContentCatalog.itemOf(itemId) ?: return Result.Rejected("没有这种货色。")
+        val price = ContentCatalog.buyPrice(itemId, state.region)
+        checkMaterialsAndStones(state, stones = price)?.let { return it }
+        val next = deductCosts(state, stones = price).withItemDelta(itemId, 1)
+        return Result.Ok(next, "在${state.region.name}购入「${item.name}」×1，耗灵石 $price。")
+    }
+
+    fun sellMarketItem(state: RunState, itemId: String): Result {
+        checkAlive(state, "已无从变现")?.let { return it }
+        val item = ContentCatalog.itemOf(itemId) ?: return Result.Rejected("没有这种东西。")
+        if (state.countOf(itemId) <= 0) {
+            return Result.Rejected("你囊中没有${item.name}。")
+        }
+        val price = ContentCatalog.sellPrice(itemId, state.region)
+        val next = state.withItemDelta(itemId, -1).copy(spiritStones = state.spiritStones + price)
+        return Result.Ok(next, "在${state.region.name}售出「${item.name}」×1，得灵石 $price。")
+    }
+
+    // ── 炼虚专属：凝练身外化身 ──────────────────────────────────────
+
+    const val AVATAR_STONE_COST = 300
+    const val AVATAR_IRON_COST = 3
+    const val AVATAR_BONE_COST = 2
+
+    /** 炼虚以上凝练一具身外化身：闭关/游历自动采药觅石，且可替本体挡一次战死或雷劫死劫。 */
+    fun forgeAvatar(state: RunState): Result {
+        checkAlive(state, "已无神识可分")?.let { return it }
+        if (state.tier < 5) {
+            return Result.Rejected("需修至炼虚境，方能分出一缕神识凝练身外化身。")
+        }
+        if (state.hasAvatar) {
+            return Result.Rejected("你已有一具身外化身在外行走。")
+        }
+        checkMaterialsAndStones(
+            state,
+            stones = AVATAR_STONE_COST,
+            iron = AVATAR_IRON_COST,
+            bones = AVATAR_BONE_COST,
+        )?.let { return it }
+        val next = deductCosts(
+            state,
+            stones = AVATAR_STONE_COST,
+            iron = AVATAR_IRON_COST,
+            bones = AVATAR_BONE_COST,
+        ).copy(hasAvatar = true)
+        val entry = Timeline.entry(next, "你分出一缕神识寄于器身，凝成「身外化身」。", ChronicleEntry.KIND_BREAKTHROUGH)
+        return Result.Ok(
+            next.copy(history = (next.history + entry).takeLast(Timeline.HISTORY_LIMIT)),
+            "身外化身已成！此后闭关游历可代劳采药，危急时亦可替主挡一次死劫。",
+        )
+    }
+
+    // ── 仙人期终局抉择（飞升上界 / 留世镇脉 / 叩万界之门）───────────
+
+    fun chooseEnding(state: RunState, endingId: String): Result {
+        checkAlive(state, "尘缘已定")?.let { return it }
+        if (state.tier < RealmCatalog.maxTier) {
+            return Result.Rejected("尚未证得仙人之境，无从定夺终局。")
+        }
+        if (state.ending.isNotEmpty()) {
+            return Result.Rejected("本世终局已定。")
+        }
+        val title = ContentCatalog.endingLabel(endingId)
+        if (title.isEmpty()) return Result.Rejected("未知的终局抉择。")
+        val desc = when (endingId) {
+            "ascend" -> "天门洞开，你一步踏入清算之光，飞升上界，留一缕道果泽被后世。"
+            "anchor" -> "你散去飞升之念，以身合九州主灵脉，护此界灵气千年不竭。"
+            else -> "你撕开北渊天外裂缝，携本界残法叩开万界之门，步入未知诸天。"
+        }
+        val next = state.copy(ending = endingId, dead = true)
+        val entry = Timeline.entry(next, "终局·$title：$desc", ChronicleEntry.KIND_BREAKTHROUGH)
+        return Result.Ok(
+            next.copy(history = (next.history + entry).takeLast(Timeline.HISTORY_LIMIT)),
+            "本世圆满·「$title」：$desc（可携飞升道果开启下一世轮回）",
+        )
     }
 }

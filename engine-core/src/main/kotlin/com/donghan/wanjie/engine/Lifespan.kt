@@ -77,11 +77,11 @@ object Lifespan {
      * 参数里**没有** startAgeYears：入道年龄只影响「显示为几岁」，不影响还能活多久。
      * 留一个不起作用的参数，会让调用方以为它在起作用。
      */
-    fun remainingDays(elapsedDays: Int, tier: Int): Int =
-        capDaysFor(tier) - elapsedDays
+    fun remainingDays(elapsedDays: Int, tier: Int, bonusDays: Int = 0): Int =
+        capDaysFor(tier) + bonusDays - elapsedDays
 
-    fun isDead(elapsedDays: Int, tier: Int): Boolean =
-        remainingDays(elapsedDays, tier) <= 0
+    fun isDead(elapsedDays: Int, tier: Int, bonusDays: Int = 0): Boolean =
+        remainingDays(elapsedDays, tier, bonusDays) <= 0
 
     /**
      * 突破成功后的延寿回补量（天）。

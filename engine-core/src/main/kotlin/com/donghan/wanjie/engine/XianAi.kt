@@ -42,6 +42,10 @@ object XianAi {
         val timeoutMs: Int = 45_000,
         val narrativeLength: String = WritingStyles.DEFAULT_LENGTH_ID,
         val writingStyle: String = WritingStyles.DEFAULT_ID,
+        /** 是否为 system 消息附加显式 cache_control（适配 OpenRouter / Claude 中转站）。 */
+        val enableCacheControl: Boolean = false,
+        /** 粘性路由标识（传局号 gameId），帮助支持会话亲和的中转站把同局固定落到同一上游渠道。 */
+        val sessionUser: String = "",
     ) {
         val ready: Boolean get() = apiKey.isNotBlank() && baseUrl.isNotBlank() && model.isNotBlank()
 
@@ -150,6 +154,7 @@ object XianAi {
     fun parseStreamDelta(dataLine: String): String? {
         val payload = dataLine.trim().removePrefix("data:").trim()
         if (payload.isEmpty() || payload == "[DONE]") return null
+        parseUsageCacheStats(payload)?.let { lastCacheStats = it }
         return runCatching {
             val root = json.parseToJsonElement(payload).jsonObject
             val first = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: return null
@@ -176,11 +181,16 @@ object XianAi {
 
         val body = buildJsonObject {
             put("model", JsonPrimitive(cfg.model))
-            put("temperature", JsonPrimitive(cfg.temperature))
-            put("max_tokens", JsonPrimitive(MAX_TOKENS_DEFAULT))
+            if (!isReasoningModel(cfg.model)) {
+                put("temperature", JsonPrimitive(cfg.temperature))
+            }
+            put("max_tokens", JsonPrimitive(maxTokensFor(cfg)))
             put("stream", JsonPrimitive(true))
+            if (cfg.sessionUser.isNotBlank()) {
+                put("user", JsonPrimitive(cfg.sessionUser))
+            }
             put("messages", buildJsonArray {
-                add(msg("system", system))
+                add(systemMsg(cfg, system))
                 add(msg("user", user))
             })
         }.toString()
@@ -253,9 +263,61 @@ object XianAi {
     /** 带中文说明的失败。界面直接显示 message。 */
     class XianAiException(message: String) : Exception(message)
 
+    /** 最近一次 API 响应的上下文缓存命中统计（兼容 DeepSeek / OpenAI / New-API / Anthropic）。 */
+    data class CacheStats(
+        val promptTokens: Int = 0,
+        val cachedTokens: Int = 0,
+    ) {
+        val hitRatePct: Int
+            get() = if (promptTokens <= 0) 0 else Math.round(cachedTokens * 100.0 / promptTokens).toInt().coerceIn(0, 100)
+    }
+
+    @Volatile
+    var lastCacheStats: CacheStats? = null
+        private set
+
+    /** 从任意 OpenAI 兼容响应（含流式末尾 usage 块）中解析缓存命中数。 */
+    fun parseUsageCacheStats(raw: String): CacheStats? = runCatching {
+        val root = json.parseToJsonElement(raw).jsonObject
+        val usage = root["usage"]?.jsonObject ?: return null
+        val prompt = usage["prompt_tokens"]?.jsonPrimitive?.content?.toIntOrNull()
+            ?: usage["input_tokens"]?.jsonPrimitive?.content?.toIntOrNull()
+            ?: 0
+        val hit = usage["prompt_cache_hit_tokens"]?.jsonPrimitive?.content?.toIntOrNull()
+            ?: usage["prompt_tokens_details"]?.jsonObject?.get("cached_tokens")?.jsonPrimitive?.content?.toIntOrNull()
+            ?: usage["cache_read_input_tokens"]?.jsonPrimitive?.content?.toIntOrNull()
+            ?: 0
+        if (prompt <= 0 && hit <= 0) null else CacheStats(promptTokens = prompt, cachedTokens = hit)
+    }.getOrNull()
+
+    /** 是否应启用显式 cache_control（手动开启，或检测到 OpenRouter/Claude）。 */
+    fun shouldUseCacheControl(cfg: Config): Boolean {
+        if (cfg.enableCacheControl) return true
+        val m = cfg.model.lowercase()
+        val u = cfg.baseUrl.lowercase()
+        return m.contains("claude") || (u.contains("openrouter.ai") && (m.contains("claude") || m.contains("gemini")))
+    }
+
     /** max_tokens 阶梯：先按默认量要，被服务商嫌大就降额重试。 */
     private val MAX_TOKENS_LADDER = listOf(8192, 4096, 2048)
     private const val MAX_TOKENS_DEFAULT = 12288
+
+    /** 识别思考型推理模型（此类模型通常不支持或忽略 temperature，且需要更高的 token 预算）。 */
+    fun isReasoningModel(model: String): Boolean {
+        val m = model.lowercase()
+        return m.contains("reasoner") || m.contains("deepseek-r1") ||
+            Regex("""(^|[/\-_])o[134]($|[\-_])""").containsMatchIn(m)
+    }
+
+    /** 按篇幅档位与模型类型动态计算 max_tokens，降低中转站拒单率与首字延迟。 */
+    fun maxTokensFor(cfg: Config): Int {
+        if (isReasoningModel(cfg.model)) return 8192
+        return when (WritingStyles.lengthById(cfg.narrativeLength).id) {
+            "low" -> 2048
+            "mid" -> 3500
+            else -> 5000
+        }
+    }
 
     private val RE_MAX_TOKENS =
         Regex("max_tokens|max_completion_tokens|too large|exceed", RegexOption.IGNORE_CASE)
@@ -271,7 +333,7 @@ object XianAi {
         }
         if (cfg.baseUrl.isBlank()) return Result.failure(XianAiException("未配置服务地址"))
 
-        var budget = MAX_TOKENS_DEFAULT
+        var budget = maxTokensFor(cfg)
         var attempt = 0
         var lastError = "请求失败"
         while (attempt < 4) {
@@ -299,11 +361,16 @@ object XianAi {
     private fun sendOnce(cfg: Config, system: String, user: String, maxTokens: Int): Out {
         val body = buildJsonObject {
             put("model", JsonPrimitive(cfg.model))
-            put("temperature", JsonPrimitive(cfg.temperature))
+            if (!isReasoningModel(cfg.model)) {
+                put("temperature", JsonPrimitive(cfg.temperature))
+            }
             put("max_tokens", JsonPrimitive(maxTokens))
             put("stream", JsonPrimitive(false))
+            if (cfg.sessionUser.isNotBlank()) {
+                put("user", JsonPrimitive(cfg.sessionUser))
+            }
             put("messages", buildJsonArray {
-                add(msg("system", system))
+                add(systemMsg(cfg, system))
                 add(msg("user", user))
             })
         }.toString()
@@ -393,6 +460,7 @@ object XianAi {
 
     /** 从 OpenAI 兼容的返回里取 `choices[0].message.content`。 */
     fun parseContent(raw: String): String {
+        parseUsageCacheStats(raw)?.let { lastCacheStats = it }
         val root = json.parseToJsonElement(raw).jsonObject
         val choices: JsonArray = root["choices"]?.jsonArray ?: return ""
         val first: JsonObject = choices.firstOrNull()?.jsonObject ?: return ""
@@ -403,6 +471,20 @@ object XianAi {
     private fun msg(role: String, content: String) = buildJsonObject {
         put("role", JsonPrimitive(role))
         put("content", JsonPrimitive(content))
+    }
+
+    private fun systemMsg(cfg: Config, content: String): JsonObject {
+        if (!shouldUseCacheControl(cfg)) return msg("system", content)
+        return buildJsonObject {
+            put("role", JsonPrimitive("system"))
+            put("content", buildJsonArray {
+                add(buildJsonObject {
+                    put("type", JsonPrimitive("text"))
+                    put("text", JsonPrimitive(content))
+                    put("cache_control", buildJsonObject { put("type", JsonPrimitive("ephemeral")) })
+                })
+            })
+        }
     }
 
     // ── 提示词 ────────────────────────────────────────────────────
@@ -441,6 +523,8 @@ $styleBlock
         after: RunState,
         lines: List<ChronicleEntry>,
         actionLabel: String,
+        lore: String = "",
+        writingStyle: String = WritingStyles.DEFAULT_ID,
     ): String {
         val facts = mutableListOf<String>()
         facts += "行动：$actionLabel"
@@ -475,12 +559,40 @@ $styleBlock
             .joinToString(" / ") { it.text }
 
         return buildString {
+            // 缓存稳定前缀：固定角色底档 + 只追加的阶段纪要与旧事摘要
+            appendLine("【角色】${after.name}，${after.origin?.label ?: "来历不明"}，${after.path?.label ?: "散修"}，" +
+                "${CharacterGen.GRADE_NAMES.getOrElse(after.rootGrade) { "凡体" }} ${after.rootAttribute}")
+            val stableMem = NarrativeMemory.stablePrefixSection(before.memory)
+            if (stableMem.isNotEmpty()) {
+                appendLine()
+                appendLine(stableMem)
+            }
+            val recentMem = NarrativeMemory.volatileRecentSection(before.memory)
+            if (recentMem.isNotEmpty()) {
+                appendLine()
+                appendLine(recentMem)
+            }
+            appendLine()
             appendLine("本回合发生的事（事实依据，必须全部覆盖）：")
             for (f in facts) appendLine("- $f")
+            after.nemesis?.takeIf { !it.dead }?.let { nem ->
+                appendLine("- 宿敌动向：${nem.name}（${nem.title}，${RealmCatalog.nameOf(nem.tier)}）")
+            }
             appendLine()
             appendLine("引擎给出的原始记述（只作为事实参考，不要照抄措辞）：")
             appendLine(engineText)
+            if (lore.isNotBlank()) {
+                appendLine()
+                appendLine("【与此地此境相关的背景设定】（只作语境约束，勿照抄）")
+                appendLine(lore)
+            }
+            val anchor = NarrativeMemory.continuityAnchor(before)
+            if (anchor.isNotEmpty()) {
+                appendLine()
+                appendLine(anchor)
+            }
             appendLine()
+            appendLine(WritingStyles.tailReminder(writingStyle))
             append("请把这个回合写成一段剧情。")
         }
     }

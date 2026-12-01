@@ -49,4 +49,16 @@ object RealmCatalog {
         val t = fromTier.coerceIn(0, NAMES.lastIndex)
         return (0.92 - t * 0.06).coerceAtLeast(0.35)
     }
+
+    /** 按当前境界修为完成度推算小层（0=一层，1=二层，2=三层）。 */
+    fun sublevelForProgress(qi: Int, tier: Int): Int {
+        val cost = breakthroughCost(tier)
+        if (cost <= 0) return SUBLEVELS_PER_TIER - 1
+        val ratio = qi.toDouble() / cost
+        return when {
+            ratio >= 2.0 / 3.0 -> 2
+            ratio >= 1.0 / 3.0 -> 1
+            else -> 0
+        }
+    }
 }

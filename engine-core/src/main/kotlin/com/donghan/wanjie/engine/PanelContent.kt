@@ -93,7 +93,7 @@ object PanelContent {
         PANEL_BODY -> Panel(titleOf(panel), bodyRows(state), bodyActions(state))
         PANEL_TECHNIQUE -> Panel(titleOf(panel), techniqueRows(state), techniqueActions(state))
         PANEL_ARTIFACT -> Panel(titleOf(panel), artifactRows(state), artifactActions(state))
-        PANEL_STORAGE -> Panel(titleOf(panel), storageRows(state))
+        PANEL_STORAGE -> Panel(titleOf(panel), storageRows(state), storageActions(state))
         PANEL_ALCHEMY -> Panel(titleOf(panel), alchemyRows(state), alchemyActions(state))
         PANEL_CAVE -> Panel(titleOf(panel), caveRows(state), caveActions(state))
         PANEL_SOCIAL -> Panel(titleOf(panel), socialRows(state), socialActions(state))
@@ -101,6 +101,44 @@ object PanelContent {
         PANEL_WORLD -> Panel(titleOf(panel), worldRows(state), worldActions(state))
         PANEL_CHRONICLE -> Panel(titleOf(panel), chronicleRows(state), chronicleActions(state))
         else -> Panel(titleOf(PANEL_BODY), bodyRows(state))
+    }
+
+    enum class BadgeTone { NONE, GOLD, JADE, DANGER }
+
+    /** 面板角标状态（纯逻辑，供底栏与子页签微点提示，无设备可测）。 */
+    fun panelBadge(panel: Int, s: RunState): BadgeTone {
+        if (s.dead) return BadgeTone.NONE
+        return when (panel) {
+            PANEL_BODY -> if (s.tier >= RealmCatalog.maxTier && s.ending.isEmpty()) BadgeTone.GOLD else BadgeTone.NONE
+            PANEL_CAVE -> {
+                val canBt = s.tier < RealmCatalog.maxTier && s.qi >= s.breakthroughCost
+                val canAvatar = s.tier >= 5 && !s.hasAvatar &&
+                    s.spiritStones >= PanelActions.AVATAR_STONE_COST &&
+                    s.countOf("xuantie") >= PanelActions.AVATAR_IRON_COST &&
+                    s.countOf("shougu") >= PanelActions.AVATAR_BONE_COST
+                if (canBt || canAvatar) BadgeTone.GOLD else BadgeTone.NONE
+            }
+            PANEL_WORLD -> if (s.activeWorldEvent.isNotEmpty() && !s.worldEventDone) BadgeTone.JADE else BadgeTone.NONE
+            PANEL_SOCIAL -> {
+                val hasFavor = s.relations.any {
+                    it.affinity >= ContentCatalog.AFFINITY_FAVOR_THRESHOLD && it.npcId !in s.npcGiftsGiven
+                }
+                val canDuel = s.nemesis?.let { !it.dead && it.rivalry >= PanelActions.NEMESIS_DUEL_RIVALRY } == true
+                if (hasFavor || canDuel) BadgeTone.DANGER else BadgeTone.NONE
+            }
+            else -> BadgeTone.NONE
+        }
+    }
+
+    /** 聚合四大入口（0=修行 / 1=百宝 / 2=红尘 / 3=九州）的最高优先级角标。 */
+    fun categoryBadge(catIndex: Int, s: RunState): BadgeTone {
+        val cat = PortraitLayout.CATEGORIES.getOrNull(catIndex) ?: return BadgeTone.NONE
+        var best = BadgeTone.NONE
+        for (p in cat.panels) {
+            val t = panelBadge(p, s)
+            if (t.ordinal > best.ordinal) best = t
+        }
+        return best
     }
 
     private fun pct(x: Double): String = "${Math.round(x * 100)}%"
@@ -176,6 +214,22 @@ object PanelContent {
             "丹毒",
             toxicityLabel(s.pillToxicity),
         )
+        val demonLabel = when {
+            s.innerDemon >= 60 -> "${s.innerDemon}/100 · 蚀心（突破−8% · 正派拒收）"
+            s.innerDemon >= 30 -> "${s.innerDemon}/100 · 蠢动（打坐可化）"
+            else -> "${s.innerDemon}/100 · 清净"
+        }
+        out += Row(if (s.innerDemon >= 60) Kind.WARN else Kind.FIELD, "心魔", demonLabel)
+        if (s.tier >= 5 || s.hasAvatar) {
+            out += Row(
+                if (s.hasAvatar) Kind.EMPHASIS else Kind.FIELD,
+                "身外化身",
+                if (s.hasAvatar) "已成（代劳采药 · 可挡一次死劫）" else "未凝（炼虚以上可在洞府凝练）",
+            )
+        }
+        if (s.ending.isNotEmpty()) {
+            out += Row(Kind.EMPHASIS, "本世终局", ContentCatalog.endingLabel(s.ending))
+        }
         val mainTech = ContentCatalog.techniqueOf(s.mainTechnique)
         out += Row(Kind.FIELD, "主修", mainTech?.name ?: "未指定（各法兼修）")
         val eq = s.equippedArtifact()
@@ -199,19 +253,21 @@ object PanelContent {
         return out
     }
 
-    private fun bodyActions(s: RunState): List<Action> =
+    private fun bodyActions(s: RunState): List<Action> {
         if (s.dead) {
-            listOf(
-                Action(
-                    id = "system:reincarnate",
-                    label = "兵解转世（重入轮回）",
-                    detail = "带一件宿缘遗泽再修一世",
-                    enabled = true,
-                ),
-            )
-        } else {
-            emptyList()
+            val lbl = if (s.ending.isNotEmpty()) "携飞升道果转世" else "兵解转世（重入轮回）"
+            val dtl = if (s.ending.isNotEmpty()) "带 2 纹传世法宝与 3 卷残篇再修一世" else "带一件宿缘遗泽再修一世"
+            return listOf(Action(id = "system:reincarnate", label = lbl, detail = dtl, enabled = true))
         }
+        if (s.tier >= RealmCatalog.maxTier && s.ending.isEmpty()) {
+            return listOf(
+                Action("ending:ascend", "终局·飞升上界", "登天梯应清算，留道果于后世", true),
+                Action("ending:anchor", "终局·留世镇脉", "以身合九州灵脉，护苍生千年", true),
+                Action("ending:gate", "终局·叩万界之门", "携本界残法步入诸天裂缝", true),
+            )
+        }
+        return emptyList()
+    }
 
     private fun toxicityLabel(tox: Int): String = when {
         tox >= 80 -> "$tox/100 · 攻心（效率×0.65 · 突破−10%）"
@@ -545,6 +601,37 @@ object PanelContent {
             }
             out += Row(Kind.FIELD, "服用", "在「丹房」页服用。")
         }
+        out += Row(Kind.SECTION, "坊市行情（${s.region.name}）", "")
+        out += Row(
+            Kind.FIELD, "商路",
+            "×${String.format("%.2f", s.region.trade)}（下方可直接买卖丹药与灵材）",
+        )
+        return out
+    }
+
+    private fun storageActions(s: RunState): List<Action> {
+        val out = mutableListOf<Action>()
+        for (id in ContentCatalog.MARKET_BUY_ITEMS) {
+            val item = ContentCatalog.itemOf(id) ?: continue
+            val price = ContentCatalog.buyPrice(id, s.region)
+            out += Action(
+                id = "market:buy:$id",
+                label = "买${item.name}",
+                detail = if (s.dead) "斯人已逝" else if (s.spiritStones < price) "灵石不足($price)" else "耗 $price 灵石",
+                enabled = !s.dead && s.spiritStones >= price,
+            )
+        }
+        for (stack in s.items.sortedBy { it.id }) {
+            val item = ContentCatalog.itemOf(stack.id) ?: continue
+            if (item.kind != ContentCatalog.ItemKind.MATERIAL) continue
+            val price = ContentCatalog.sellPrice(stack.id, s.region)
+            out += Action(
+                id = "market:sell:${stack.id}",
+                label = "卖${item.name}×1",
+                detail = if (s.dead) "斯人已逝" else "得 $price 灵石（余 ${stack.count}）",
+                enabled = !s.dead && stack.count > 0,
+            )
+        }
         return out
     }
 
@@ -703,31 +790,66 @@ object PanelContent {
     }
 
     private fun caveActions(s: RunState): List<Action> {
-        val cost = ContentCatalog.caveUpgradeCost(s.caveLevel) ?: return emptyList()
-        val needTier = ContentCatalog.caveRequiredTier(s.caveLevel + 1)
-        val nextCave = ContentCatalog.caveOf(s.caveLevel + 1)
-
-        val enabled = !s.dead && s.tier >= needTier && s.spiritStones >= cost
-        val detail = when {
-            s.dead -> "斯人已逝"
-            s.tier < needTier -> "需 ${RealmCatalog.nameOf(needTier)}"
-            s.spiritStones < cost -> "灵石不足（$cost）"
-            else -> "耗灵石 $cost"
+        val out = mutableListOf<Action>()
+        if (!s.dead && s.tier < RealmCatalog.maxTier && s.qi >= s.breakthroughCost) {
+            val pctRate = Math.round(ActionResolver.estimatedBreakthroughRate(s) * 100)
+            val nextName = RealmCatalog.nameOf(s.tier + 1)
+            val pityTag = if (s.breakthroughPity > 0.0) "·含心得" else ""
+            out += Action(
+                id = "cultivate:breakthrough",
+                label = "冲关破入$nextName",
+                detail = "成率约 $pctRate%$pityTag · 耗${if (s.tier >= 1) "30" else "15"}日",
+                enabled = true,
+            )
         }
-        return listOf(
-            Action(
+        val cost = ContentCatalog.caveUpgradeCost(s.caveLevel)
+        if (cost != null) {
+            val needTier = ContentCatalog.caveRequiredTier(s.caveLevel + 1)
+            val nextCave = ContentCatalog.caveOf(s.caveLevel + 1)
+            val enabled = !s.dead && s.tier >= needTier && s.spiritStones >= cost
+            val detail = when {
+                s.dead -> "斯人已逝"
+                s.tier < needTier -> "需 ${RealmCatalog.nameOf(needTier)}"
+                s.spiritStones < cost -> "灵石不足（$cost）"
+                else -> "耗灵石 $cost"
+            }
+            out += Action(
                 id = "cave:upgrade",
                 label = "扩建为${nextCave.name}",
                 detail = detail,
                 enabled = enabled,
-            ),
-        )
+            )
+        }
+        if (!s.dead && s.tier >= 5 && !s.hasAvatar) {
+            val ok = s.spiritStones >= PanelActions.AVATAR_STONE_COST &&
+                s.countOf("xuantie") >= PanelActions.AVATAR_IRON_COST &&
+                s.countOf("shougu") >= PanelActions.AVATAR_BONE_COST
+            out += Action(
+                id = "cultivate:avatar",
+                label = "凝练身外化身",
+                detail = if (ok) "300灵石·玄铁3·兽骨2" else "需300灵石/玄铁3/兽骨2",
+                enabled = ok,
+            )
+        }
+        return out
     }
 
     // ── 人际 ────────────────────────────────────────────────────────
 
     fun socialRows(s: RunState): List<Row> {
         val out = mutableListOf<Row>()
+
+        s.nemesis?.let { nem ->
+            out += Row(Kind.SECTION, "道途宿敌", "")
+            val status = if (nem.dead) "已陨落" else "${RealmCatalog.nameOf(nem.tier)} · 恩怨 ${nem.rivalry}"
+            out += Row(if (nem.dead) Kind.FIELD else Kind.WARN, "${nem.name}（${nem.title}）", status)
+            if (nem.originNote.isNotBlank()) {
+                out += Row(Kind.FIELD, "", nem.originNote)
+            }
+            if (nem.encounters > 0) {
+                out += Row(Kind.FIELD, "交锋", "共 ${nem.encounters} 战 · 胜 ${nem.playerWins} 负 ${nem.nemesisWins}")
+            }
+        }
 
         out += Row(Kind.SECTION, "相识", "")
         val known = s.relations.sortedByDescending { it.affinity }
@@ -777,8 +899,23 @@ object PanelContent {
     }
 
     private fun socialActions(s: RunState): List<Action> {
-        if (s.relations.isEmpty()) return emptyList()
         val out = mutableListOf<Action>()
+        s.nemesis?.takeIf { !it.dead }?.let { nem ->
+            out += Action(
+                id = "nemesis:spar",
+                label = "约战${nem.name}",
+                detail = if (s.dead) "斯人已逝" else "${RealmCatalog.nameOf(nem.tier)} · 胜率约${Math.round(Combat.winChanceFor(s, nem.tier) * 100)}%",
+                enabled = !s.dead,
+            )
+            val duelOk = !s.dead && nem.rivalry >= PanelActions.NEMESIS_DUEL_RIVALRY
+            out += Action(
+                id = "nemesis:duel",
+                label = "生死道争",
+                detail = if (s.dead) "斯人已逝" else if (nem.rivalry < PanelActions.NEMESIS_DUEL_RIVALRY) "需恩怨${PanelActions.NEMESIS_DUEL_RIVALRY}" else "一决生死 · 夺残卷破障丹",
+                enabled = duelOk,
+            )
+        }
+        if (s.relations.isEmpty()) return out
         for (rel in s.relations.sortedByDescending { it.affinity }) {
             val npc = ContentCatalog.npcOf(rel.npcId) ?: continue
             out += Action(
@@ -880,9 +1017,12 @@ object PanelContent {
     fun rankOf(contribution: Int): String =
         RANKS.lastOrNull { contribution >= it.second }?.first ?: RANKS.first().first
 
-    /** 能不能投这家：境界够、灵根品阶不差于门槛。 */
+    /** 能不能投这家：境界够、灵根达标、未曾叛出、且心魔未被正派拒斥。 */
     fun canJoin(s: RunState, sect: ContentCatalog.Sect): Boolean =
-        s.tier >= sect.reqTier && s.rootGrade <= sect.maxRootGrade
+        s.tier >= sect.reqTier &&
+            s.rootGrade <= sect.maxRootGrade &&
+            sect.id !in s.exiledSects &&
+            !(sect.id in ContentCatalog.RIGHTEOUS_SECTS && s.innerDemon >= 60)
 
     private fun sectActions(s: RunState): List<Action> {
         if (s.dead) return emptyList()
@@ -918,6 +1058,12 @@ object PanelContent {
                     enabled = ok,
                 )
             }
+            out += Action(
+                id = "sect:leave",
+                label = "背出${mine.name}",
+                detail = "清贡献·心魔+10·不可重投",
+                enabled = true,
+            )
             return out
         }
         return ContentCatalog.SECTS.map { sect ->
@@ -944,10 +1090,15 @@ object PanelContent {
         ContentCatalog.worldEventOf(s.activeWorldEvent)?.let { ev ->
             val leftDays = (s.worldEventExpireDays - s.elapsedDays).coerceAtLeast(0)
             out += Row(Kind.SECTION, "九州盛会", "")
+            val roundTag = if (ev.id == "sect_tournament" && !s.worldEventDone) {
+                " · 第${s.tournamentRound + 1}/3轮"
+            } else {
+                ""
+            }
             out += Row(
                 if (s.worldEventDone) Kind.FIELD else Kind.EMPHASIS,
                 ev.name,
-                "${ContentCatalog.regionOf(ev.regionId).name} · ${if (s.worldEventDone) "已参与" else "余 $leftDays 日"}",
+                "${ContentCatalog.regionOf(ev.regionId).name} · ${if (s.worldEventDone) "已参与" else "余 $leftDays 日$roundTag"}",
             )
             out += Row(Kind.FIELD, "", ev.desc)
         }
@@ -1000,12 +1151,19 @@ object PanelContent {
                         enabled = !s.dead && s.spiritStones >= 150,
                     )
                 }
-                "sect_tournament" -> out += Action(
-                    id = "world:event:tournament",
-                    label = "赴九州宗门大比",
-                    detail = if (s.dead) "斯人已逝" else "胜得灵石80/丹药/贡献",
-                    enabled = !s.dead,
-                )
+                "sect_tournament" -> {
+                    val (lbl, dtl) = when (s.tournamentRound.coerceIn(0, 2)) {
+                        0 -> "大比·外门筛" to "第1/3轮 · 胜得灵石30/贡献8"
+                        1 -> "大比·内门抽签" to "第2/3轮 · 胜得灵石60/聚气丹"
+                        else -> "大比·上阶魁首战" to "第3/3轮 · 胜得灵石120/破障丹"
+                    }
+                    out += Action(
+                        id = "world:event:tournament",
+                        label = lbl,
+                        detail = if (s.dead) "斯人已逝" else dtl,
+                        enabled = !s.dead,
+                    )
+                }
                 "secret_realm" -> out += Action(
                     id = "world:event:secret_realm",
                     label = "入上古秘境探宝",

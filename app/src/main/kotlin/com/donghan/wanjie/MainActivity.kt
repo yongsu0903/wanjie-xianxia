@@ -20,6 +20,7 @@ import com.donghan.wanjie.engine.XianAi
 import com.donghan.wanjie.ui.CreationView
 import com.donghan.wanjie.ui.PortraitView
 import com.donghan.wanjie.ui.BreakthroughView
+import com.donghan.wanjie.ui.RitualOverlayView
 import com.donghan.wanjie.ui.ProviderPickerView
 import com.donghan.wanjie.ui.PrologueView
 import com.donghan.wanjie.ui.SavePanelView
@@ -324,6 +325,39 @@ class MainActivity : Activity() {
             return
         }
 
+        // 炼丹开炉与第七纹险刻弹出 1.6 秒星环控火/落刀微交互（可一键跳过，成败仍归引擎权威）
+        val ritualMeta: Pair<String, String>? = when {
+            id.startsWith("alchemy:brew:") -> {
+                val r = com.donghan.wanjie.engine.ContentCatalog.recipeOf(id.removePrefix("alchemy:brew:"))
+                if (r != null) "开炉控火" to "炼制「${r.name.removeSuffix("方")}」" else null
+            }
+            id.startsWith("artifact:engrave:") -> {
+                val uid = id.removePrefix("artifact:engrave:")
+                val artInst = cur.artifacts.firstOrNull { it.uid == uid }
+                if (artInst != null && artInst.runes == 6 && !artInst.flawed) "七纹险刻" to "气刀一落 · 成败在此一举" else null
+            }
+            else -> null
+        }
+        if (ritualMeta != null) {
+            val overlay = RitualOverlayView(this, xianText, ritualMeta.first, ritualMeta.second)
+            overlay.onCompleted = {
+                container.removeView(overlay)
+                executePanelDispatch(id)
+            }
+            container.addView(
+                overlay,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+            return
+        }
+        executePanelDispatch(id)
+    }
+
+    private fun executePanelDispatch(id: String) {
+        val cur = state ?: return
         val result = PanelActions.dispatch(cur, id)
 
         when (result) {
@@ -331,6 +365,10 @@ class MainActivity : Activity() {
                 state = result.state
                 portrait?.state = result.state
                 saves.autosave(result.state)
+                if (result.state.tier > cur.tier) {
+                    val strikes = if (cur.tier >= 1) (cur.tier + 1).coerceIn(2, 5) else 0
+                    showBreakthrough(result.state.tier, strikes)
+                }
             }
             is PanelActions.Result.Rejected -> Unit
         }
@@ -379,15 +417,22 @@ class MainActivity : Activity() {
 
         Thread {
             // 按「所在地 + 境界 + 这一回合的行动」检索相关设定，只取 2500 字以内
-            val lore = Lore.retrieve(
-                loreSections,
-                "${cur.region.name} ${cur.region.desc} ${cur.realmName} $raw",
-            )
-            val call = XianAi.reply(
-                cfg,
+            val lore = Lore.retrieveForState(loreSections, cur, raw)
+            var streamedChars = 0
+            var lastUiMs = 0L
+            val call = XianAi.replyStream(
+                cfg.copy(sessionUser = cur.gameId),
                 AiTurn.systemPrompt(cfg.narrativeLength, cfg.writingStyle),
                 AiTurn.turnPrompt(cur, raw, lore, cfg.writingStyle),
-            )
+            ) { delta ->
+                streamedChars += delta.length
+                val now = System.currentTimeMillis()
+                if (now - lastUiMs >= 250L) {
+                    lastUiMs = now
+                    val count = streamedChars
+                    runOnUiThread { portrait?.showMessage("推演中…（已生文 $count 字）") }
+                }
+            }
             val parsed = call.getOrNull()?.let { AiTurn.parse(it) }
 
             runOnUiThread {
@@ -403,6 +448,10 @@ class MainActivity : Activity() {
                 state = next
                 portrait?.state = next
                 saves.autosave(next)
+                if (next.tier > cur.tier) {
+                    val strikes = if (cur.tier >= 1) (cur.tier + 1).coerceIn(2, 5) else 0
+                    showBreakthrough(next.tier, strikes)
+                }
 
                 val view = TurnReportView(this, xianText, art, cur, next, emptyList())
                 view.onClosed = {
@@ -524,9 +573,10 @@ class MainActivity : Activity() {
 
         Thread {
             val system = XianAi.systemPrompt(cfg.narrativeLength, cfg.writingStyle)
-            val user = XianAi.actPrompt(before, after, lines, actionLabel)
+            val lore = Lore.retrieveForState(loreSections, after, actionLabel, budget = 800, maxSections = 2)
+            val user = XianAi.actPrompt(before, after, lines, actionLabel, lore, cfg.writingStyle)
             val acc = StringBuilder()
-            val result = XianAi.replyStream(cfg, system, user) { delta ->
+            val result = XianAi.replyStream(cfg.copy(sessionUser = after.gameId), system, user) { delta ->
                 acc.append(delta)
                 val snapshot = acc.toString()
                 runOnUiThread { view.updateStreamingText(snapshot) }

@@ -307,10 +307,11 @@ class CreationFlow(
             root = r,
             wisdomScore = CharacterGen.wisdomScore(answers.map { it ?: 0 }),
             legacy = legacy,
+            applyOriginPerks = true,
         )
-        // 逆天强引的寿元代价：直接记成已流逝天数
+        // 逆天强引的寿元代价：从 bonusLifespanDays 扣减上限，不再虚增 elapsedDays 导致开局变 31 岁
         return if (lifespanCostYears > 0) {
-            base.copy(elapsedDays = lifespanCostYears * Lifespan.DAYS_PER_YEAR)
+            base.copy(bonusLifespanDays = base.bonusLifespanDays - lifespanCostYears * Lifespan.DAYS_PER_YEAR)
         } else {
             base
         }

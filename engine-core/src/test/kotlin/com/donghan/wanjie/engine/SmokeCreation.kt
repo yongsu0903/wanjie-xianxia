@@ -216,11 +216,11 @@ fun runCreationAndLayoutChecks(line: (String) -> Unit, count: (Int) -> Unit) {
         g.setName("叶凌霄")
         val s2 = g.finish()
         require(s2 != null) { "逆天路线也应能收束" }
-        require(s2!!.elapsedDays == 15 * Lifespan.DAYS_PER_YEAR) {
-            "逆天强引应预支 15 年寿元，实际已流逝 ${s2.elapsedDays} 天"
+        require(s2!!.elapsedDays == 0 && s2.bonusLifespanDays == -15 * Lifespan.DAYS_PER_YEAR) {
+            "逆天强引应扣 15 年寿元上限且不虚增年龄，实际 elapsed=${s2.elapsedDays} bonus=${s2.bonusLifespanDays}"
         }
         count(1)
-        line("    逆天强引的 −15 年确实落进 RunState（已流逝 15 年）")
+        line("    逆天强引的 −15 年确实扣减寿元上限（不虚增开局年龄）")
     }
 
     // ── 五 · 主界面布局几何 ─────────────────────────────────────────
@@ -1155,25 +1155,28 @@ fun runCreationAndLayoutChecks(line: (String) -> Unit, count: (Int) -> Unit) {
         }
         count(3)
 
-        // 续命丹：已流逝天数应真的减少 3 年
+        // 续命丹：独立增加 3 年寿元上限，不倒扣 elapsedDays
         val aged = st.copy(elapsedDays = 10 * Lifespan.DAYS_PER_YEAR)
             .withItemDelta("xuming_dan", 1)
         when (val r = PanelActions.consumePill(aged, "xuming_dan")) {
             is PanelActions.Result.Ok -> {
-                require(r.state.elapsedDays == 7 * Lifespan.DAYS_PER_YEAR) {
-                    "续命丹应减 3 年流逝，实际 ${r.state.elapsedDays / Lifespan.DAYS_PER_YEAR} 年"
+                require(
+                    r.state.elapsedDays == aged.elapsedDays &&
+                        r.state.bonusLifespanDays == 3 * Lifespan.DAYS_PER_YEAR,
+                ) {
+                    "续命丹应加 3 年 bonusLifespanDays 且不改 elapsedDays，实际 elapsed=${r.state.elapsedDays} bonus=${r.state.bonusLifespanDays}"
                 }
                 count(1)
             }
             is PanelActions.Result.Rejected -> throw IllegalArgumentException("有续命丹却服不了：${r.reason}")
         }
 
-        // 刚出生就吃续命丹不会把天数减成负数
+        // 刚出生就吃续命丹：elapsedDays 保持 0 且上限净增 3 年
         val newborn = st.withItemDelta("xuming_dan", 1)
         when (val r = PanelActions.consumePill(newborn, "xuming_dan")) {
             is PanelActions.Result.Ok -> {
-                require(r.state.elapsedDays == 0) {
-                    "天数不应被减成负数，实际 ${r.state.elapsedDays}"
+                require(r.state.elapsedDays == 0 && r.state.bonusLifespanDays == 3 * Lifespan.DAYS_PER_YEAR) {
+                    "刚开局服续命丹应保持 elapsedDays=0 且延寿 3 年，实际 ${r.state.elapsedDays}/${r.state.bonusLifespanDays}"
                 }
                 count(1)
             }
