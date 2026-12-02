@@ -489,6 +489,7 @@ class MainActivity : Activity() {
                 view.onClosed = {
                     view.onClosed = null
                     container.removeView(view)
+                    portrait?.scrollToLatestScene(instantReveal = true)
                 }
                 view.onChoiceSelected = { choice ->
                     portrait?.setFreeTextDraft(choice)
@@ -583,6 +584,7 @@ class MainActivity : Activity() {
         view.onClosed = {
             view.onClosed = null
             container.removeView(view)
+            portrait?.scrollToLatestScene(instantReveal = true)
             portrait?.showMessage(lines.lastOrNull { !it.text.startsWith("⏳") }?.text ?: "")
         }
         container.addView(

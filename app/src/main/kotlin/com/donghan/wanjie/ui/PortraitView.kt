@@ -59,14 +59,31 @@ class PortraitView(
     var state: RunState? = null
         set(value) {
             val prevTurn = field?.turn ?: -1
+            val prevTurnsSize = field?.memory?.turns?.size ?: 0
+            val prevLastLen = field?.memory?.turns?.lastOrNull()?.narration?.length ?: 0
             val nextTurn = value?.turn ?: -1
+            val nextTurnsSize = value?.memory?.turns?.size ?: 0
+            val nextLastLen = value?.memory?.turns?.lastOrNull()?.narration?.length ?: 0
             field = value
-            if (nextTurn != prevTurn) {
+            if (nextTurn != prevTurn || nextTurnsSize != prevTurnsSize || nextLastLen != prevLastLen) {
                 pendingScrollToLatestScene = true
+                if (!scroller.isFinished) scroller.forceFinished(true)
             }
             rebuildNarrative()
+            if (nextTurnsSize > prevTurnsSize || nextLastLen > prevLastLen) {
+                revealChars = revealTotal.toFloat()
+            }
             invalidate()
         }
+
+    /** 滚动到最新一幕开头（关闭行止录或切换回星台时确保新剧情首段置顶）。 */
+    fun scrollToLatestScene(instantReveal: Boolean = false) {
+        if (instantReveal) revealChars = revealTotal.toFloat()
+        pendingScrollToLatestScene = true
+        if (!scroller.isFinished) scroller.forceFinished(true)
+        lastInteractionNanos = System.nanoTime()
+        invalidate()
+    }
 
     /** 跨存档万界图鉴摘要（用于道体星盘展示）。 */
     var metaArchive: com.donghan.wanjie.engine.MetaArchive.Archive = com.donghan.wanjie.engine.MetaArchive.Archive()
@@ -122,6 +139,41 @@ class PortraitView(
     )
 
     private var scenes: List<Scene> = emptyList()
+
+    private data class LaidOutEntry(
+        val lines: List<String>,
+        val charLen: Int,
+        val color: Int,
+        val sizeSp: Float,
+        val lineH: Float,
+        val gapBefore: Float,
+    )
+
+    private data class LaidOutScene(
+        val scene: Scene,
+        val topY: Float,
+        val hasBanner: Boolean,
+        val bannerTop: Float,
+        val headerTop: Float,
+        val linesTop: Float,
+        val entries: List<LaidOutEntry>,
+        val bottomY: Float,
+    )
+
+    private data class NarrativeCache(
+        val keyAvailW: Int,
+        val keyFontScale: Float,
+        val keyGuidanceTier: Int,
+        val keyScenesSize: Int,
+        val keyRevealTotal: Int,
+        val headerEntries: List<LaidOutEntry>,
+        val scenes: List<LaidOutScene>,
+        val bottomY: Float,
+        val latestSceneOffset: Float,
+    )
+
+    private var narrativeCache: NarrativeCache? = null
+    private val scroller = android.widget.OverScroller(context)
 
     /** 最新一幕的浮现进度（字符数）。 */
     private var revealChars = 0f
@@ -328,10 +380,29 @@ class PortraitView(
             e1: MotionEvent?, e2: MotionEvent,
             distanceX: Float, distanceY: Float,
         ): Boolean {
+            if (!scroller.isFinished) scroller.forceFinished(true)
+            pendingScrollToLatestScene = false
             val cr = celestialRects ?: return false
             val maxScroll = (contentHeight - cr.content.height).coerceAtLeast(0f)
-            scrollY = (scrollY + distanceY).coerceIn(0f, maxScroll)
-            invalidate()
+            val next = (scrollY + distanceY).coerceIn(0f, maxScroll)
+            if (next != scrollY) {
+                scrollY = next
+                invalidate()
+            }
+            return true
+        }
+
+        override fun onFling(
+            e1: MotionEvent?, e2: MotionEvent,
+            velocityX: Float, velocityY: Float,
+        ): Boolean {
+            val cr = celestialRects ?: return false
+            val maxScroll = (contentHeight - cr.content.height).coerceAtLeast(0f).toInt()
+            if (maxScroll <= 0) return false
+            pendingScrollToLatestScene = false
+            scroller.forceFinished(true)
+            scroller.fling(0, scrollY.toInt(), 0, (-velocityY).toInt(), 0, 0, 0, maxScroll)
+            postInvalidateOnAnimation()
             return true
         }
 
@@ -350,6 +421,7 @@ class PortraitView(
         }
 
         override fun onDown(e: MotionEvent): Boolean {
+            if (!scroller.isFinished) scroller.forceFinished(true)
             lastDownX = e.x
             lastDownY = e.y
             return true
@@ -605,9 +677,13 @@ class PortraitView(
         drawBottomNav(canvas, cr)
         drawToast(canvas, r.copy(content = cr.content, actionBar = if (selectedPanel == PANEL_NARRATIVE) cr.actionBar else cr.bottomNav))
 
+        if (scroller.computeScrollOffset()) {
+            scrollY = scroller.currY.toFloat()
+        }
+
         if (windowVisible) {
             val idleSec = (System.nanoTime() - lastInteractionNanos) / 1_000_000_000f
-            val needsFast = revealChars < revealTotal || toastFrames > 0 || idleSec < 3.0f
+            val needsFast = !scroller.isFinished || revealChars < revealTotal || toastFrames > 0 || idleSec < 3.0f
             if (needsFast) {
                 postInvalidateOnAnimation()
             } else {
@@ -1046,6 +1122,83 @@ class PortraitView(
      * 只有**最新一幕**走打字机浮现，历史各幕直接完整显示 ——
      * 否则每次重绘都会把整段历史重新打一遍。
      */
+    private fun ensureNarrativeLayout(
+        content: PortraitLayout.Box,
+        pad: Float,
+        availW: Float,
+        startY: Float,
+    ): NarrativeCache {
+        val tierKey = state?.tier ?: -1
+        val cur = narrativeCache
+        if (cur != null &&
+            cur.keyAvailW == availW.toInt() &&
+            cur.keyFontScale == text.fontScale &&
+            cur.keyGuidanceTier == tierKey &&
+            cur.keyScenesSize == scenes.size &&
+            cur.keyRevealTotal == revealTotal
+        ) {
+            return cur
+        }
+
+        var y = startY
+        if (state != null) {
+            y += 28f * density + 10f * density
+        }
+
+        val headerEntries = entries.map { e ->
+            val p = text.paint(e.sizeSp, e.color)
+            p.letterSpacing = XianDims.LS_BODY
+            val wrapped = PortraitLayout.wrapLines(e.text, availW) { w -> text.visibleWidth(p, w) }
+            val lh = e.sizeSp * density * 1.75f
+            y += e.gapBefore + wrapped.size * lh
+            LaidOutEntry(wrapped, e.text.length, e.color, e.sizeSp, lh, e.gapBefore)
+        }
+
+        val headerPaint = text.paint(XianDims.FS_EYEBROW + 1f, XianPalette.accentDim)
+        val sceneHeaderAdvance = headerPaint.textSize + 8f * density
+        val bannerAdvance = (availW / 2.2f).coerceAtMost(96f * density) + 10f * density
+
+        val laidScenes = ArrayList<LaidOutScene>(scenes.size)
+        var lastOffset = 0f
+        scenes.forEachIndexed { idx, scene ->
+            y += 18f * density
+            val sceneTop = y
+            if (idx == scenes.lastIndex) {
+                lastOffset = (sceneTop - content.top - 10f * density).coerceAtLeast(0f)
+            }
+            val hasBanner = art.eventArt(scene.kind) != null
+            val bannerTop = y
+            if (hasBanner) y += bannerAdvance
+            val headerTop = y
+            y += sceneHeaderAdvance
+            val linesTop = y
+
+            val laidLines = ArrayList<LaidOutEntry>(scene.lines.size)
+            for (e in scene.lines) {
+                y += e.gapBefore
+                val p = text.paint(e.sizeSp, e.color)
+                p.letterSpacing = XianDims.LS_BODY
+                val wrapped = PortraitLayout.wrapLines(e.text, availW) { w -> text.visibleWidth(p, w) }
+                val lh = e.sizeSp * density * 1.75f
+                y += wrapped.size * lh
+                laidLines += LaidOutEntry(wrapped, e.text.length, e.color, e.sizeSp, lh, e.gapBefore)
+            }
+            laidScenes += LaidOutScene(scene, sceneTop, hasBanner, bannerTop, headerTop, linesTop, laidLines, y)
+        }
+
+        return NarrativeCache(
+            keyAvailW = availW.toInt(),
+            keyFontScale = text.fontScale,
+            keyGuidanceTier = tierKey,
+            keyScenesSize = scenes.size,
+            keyRevealTotal = revealTotal,
+            headerEntries = headerEntries,
+            scenes = laidScenes,
+            bottomY = y,
+            latestSceneOffset = lastOffset,
+        ).also { narrativeCache = it }
+    }
+
     private fun drawNarrative(
         canvas: Canvas,
         content: PortraitLayout.Box,
@@ -1055,69 +1208,88 @@ class PortraitView(
     ): Float {
         advanceReveal()
 
+        val cache = ensureNarrativeLayout(content, pad, availW, startY)
+        latestSceneOffset = cache.latestSceneOffset
+        val visTop = scrollY + content.top - 60f * density
+        val visBottom = scrollY + content.bottom + 60f * density
+
         var y = startY
         state?.let { st ->
             val ribH = 28f * density
-            val ribR = RectF(content.left + pad, y, content.right - pad, y + ribH)
-            CelestialViews.drawGuidanceRibbon(canvas, ribR, st, text, density)
-            y = ribR.bottom + 10f * density
+            if (y + ribH >= visTop && y <= visBottom) {
+                val ribR = RectF(content.left + pad, y, content.right - pad, y + ribH)
+                CelestialViews.drawGuidanceRibbon(canvas, ribR, st, text, density)
+            }
+            y += ribH + 10f * density
         }
 
         // 身份头
-        for (e in entries) {
+        for (e in cache.headerEntries) {
             y += e.gapBefore
-            val p = text.paint(e.sizeSp, e.color)
-            p.letterSpacing = XianDims.LS_BODY
-            val wrapped = PortraitLayout.wrapLines(e.text, availW) { w -> text.visibleWidth(p, w) }
-            val lh = e.sizeSp * density * 1.75f
-            for (w in wrapped) {
-                canvas.drawText(w, content.left + pad, y, p)
-                y += lh
+            if (y + e.lines.size * e.lineH >= visTop && y - e.lineH <= visBottom) {
+                val p = text.paint(e.sizeSp, e.color)
+                p.letterSpacing = XianDims.LS_BODY
+                var ly = y
+                for (w in e.lines) {
+                    if (ly >= visTop && ly - e.lineH <= visBottom) {
+                        canvas.drawText(w, content.left + pad, ly, p)
+                    }
+                    ly += e.lineH
+                }
             }
+            y += e.lines.size * e.lineH
         }
 
-        // 一幕一幕
+        // 一幕一幕（仅绘制视口内的幕与行，零每帧折行开销）
         narrativeReplayRects.clear()
-        scenes.forEachIndexed { i, scene ->
-            y += 18f * density
-            val sceneTop = y
-            if (i == scenes.lastIndex) {
-                latestSceneOffset = (sceneTop - content.top - 10f * density).coerceAtLeast(0f)
+        cache.scenes.forEachIndexed { i, ls ->
+            if (ls.scene.replayTurn > 0) {
+                narrativeReplayRects += ls.scene.replayTurn to RectF(
+                    content.left + pad, ls.topY, content.right - pad, ls.bottomY + 4f * density,
+                )
             }
-            y = drawSceneBanner(canvas, scene, content, pad, availW, y)
-            y = drawSceneHeader(canvas, scene, content, pad, availW, y)
-            if (scene.replayTurn > 0) {
+            if (ls.bottomY < visTop || ls.topY > visBottom) return@forEachIndexed
+
+            if (ls.hasBanner) {
+                drawSceneBanner(canvas, ls.scene, content, pad, availW, ls.bannerTop)
+            }
+            val headerEnd = drawSceneHeader(canvas, ls.scene, content, pad, availW, ls.headerTop)
+            if (ls.scene.replayTurn > 0) {
                 val rp = text.paint(XianDims.FS_TINY, XianPalette.accentDim)
                 rp.textAlign = Paint.Align.RIGHT
-                canvas.drawText("重温 ›", content.right - pad, y - 4f * density, rp)
+                canvas.drawText("重温 ›", content.right - pad, headerEnd - 4f * density, rp)
                 rp.textAlign = Paint.Align.LEFT
             }
 
-            // 最新一幕按浮现进度裁切
-            var budget = if (i == scenes.lastIndex) revealChars.toInt() else Int.MAX_VALUE
-
-            for (e in scene.lines) {
+            var ly = ls.linesTop
+            var budget = if (i == cache.scenes.lastIndex) revealChars.toInt() else Int.MAX_VALUE
+            for (e in ls.entries) {
                 if (budget <= 0) break
-                y += e.gapBefore
-                val shown = if (budget >= e.text.length) e.text else e.text.take(budget)
-                budget -= e.text.length
-
+                ly += e.gapBefore
                 val p = text.paint(e.sizeSp, e.color)
                 p.letterSpacing = XianDims.LS_BODY
-                val wrapped = PortraitLayout.wrapLines(shown, availW) { w -> text.visibleWidth(p, w) }
-                val lh = e.sizeSp * density * 1.75f
-                for (w in wrapped) {
-                    canvas.drawText(w, content.left + pad, y, p)
-                    y += lh
+                if (budget >= e.charLen) {
+                    budget -= e.charLen
+                    for (w in e.lines) {
+                        if (ly >= visTop && ly - e.lineH <= visBottom) {
+                            canvas.drawText(w, content.left + pad, ly, p)
+                        }
+                        ly += e.lineH
+                    }
+                } else {
+                    for (w in e.lines) {
+                        if (budget <= 0) break
+                        val part = if (budget >= w.length) w else w.take(budget)
+                        budget -= w.length
+                        if (ly >= visTop && ly - e.lineH <= visBottom) {
+                            canvas.drawText(part, content.left + pad, ly, p)
+                        }
+                        ly += e.lineH
+                    }
                 }
             }
-            if (scene.replayTurn > 0) {
-                narrativeReplayRects += scene.replayTurn to RectF(
-                    content.left + pad, sceneTop, content.right - pad, y + 4f * density,
-                )
-            }
         }
-        return y
+        return cache.bottomY
     }
 
     /**
@@ -1802,6 +1974,7 @@ class PortraitView(
     private fun rebuildNarrative() {
         entries.clear()
         scenes = emptyList()
+        narrativeCache = null
         revealChars = 0f
         revealTotal = 0
         revealNanos = 0L
